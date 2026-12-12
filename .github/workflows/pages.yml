@@ -6,7 +6,7 @@ on:
     inputs:
       days:
         description: 過去データ日数（14〜730）
-        default: '90'
+        default: '730'
         required: true
   schedule:
     - cron: '7,27,47 0-13,23 * * *'
@@ -21,21 +21,24 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 100
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Cache date (JST)
+        id: cachedate
+        run: echo "day=$(TZ=Asia/Tokyo date +%F)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
         with:
           path: cache
-          key: boat-data-v3-${{ github.run_id }}
-          restore-keys: boat-data-v3-
+          key: boat-data-v4-${{ steps.cachedate.outputs.day }}-${{ inputs.days || '730' }}
+          restore-keys: boat-data-v4-
       - run: python -m unittest discover -s tests
       - run: python build.py --days "$DAYS"
         env:
-          DAYS: ${{ inputs.days || '90' }}
+          DAYS: ${{ inputs.days || '730' }}
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
