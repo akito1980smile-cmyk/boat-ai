@@ -73,7 +73,7 @@ class Model:
             c=self.methods.get(k,[0]*6); n=sum(c)
             if n: p=[(x+60*y)/(n+60) for x,y in zip(c,p)]
         return p
-    def predict(self,r):
+    def winner_probs(self,r):
         vals=[]
         for b in r['boats']:
             g=self.rate(('boat',b['n']),1/6,60)
@@ -87,7 +87,10 @@ class Model:
                 observed=(w+100*prior)/(n+100)
                 score*=max(.4,min(2.5,observed/max(.005,prior)))**.65
             vals.append(score)
-        total=sum(vals); probs=[v/total for v in vals]
+        total=sum(vals); return [v/total for v in vals]
+    def predict(self,r):
+        return self.combinations(r,self.winner_probs(r))
+    def combinations(self,r,probs):
         triples=[{'order':[i+1,j+1,k+1],'p':probs[i]*probs[j]/(1-probs[i])*probs[k]/(1-probs[i]-probs[j])} for i,j,k in ORDERS]
         # Preserve every winner marginal; calibrate boat 1's finish given each alternative winner.
         for winner in range(2,7):
@@ -103,11 +106,11 @@ class Model:
         triples.sort(key=lambda x:-x['p'])
         return probs,triples
 
-def evaluate(model, races):
+def evaluate(model, races, probabilities=None):
     n=len(races); w=t=top3=eligible=paid=base=0; loss=0; by=collections.defaultdict(lambda:[0,0,0])
     groups=collections.defaultdict(lambda:[0,0,0]); upsets=upset_w=upset_rank=0; brier=upset_sum=0.0
-    for r in races:
-        p, combos=model.predict(r); pred=max(range(6),key=lambda i:p[i])+1
+    for idx,r in enumerate(races):
+        p, combos=model.predict(r) if probabilities is None else model.combinations(r,probabilities[idx]); pred=max(range(6),key=lambda i:p[i])+1
         base+=int(r['order'][0]==1)
         hit=pred==r['order'][0]; exact=combos[0]['order']==r['order']; w+=hit; t+=exact
         top3+=any(c['order']==r['order'] for c in combos[:3]); loss-=math.log(max(1e-12,p[r['order'][0]-1])); a=by[r['venue']]; a[0]+=1;a[1]+=hit;a[2]+=exact
@@ -117,6 +120,7 @@ def evaluate(model, races):
             if all(x is not None for x in vals) and (field!='st' or min(vals)>=0):
                 fastest=[i+1 for i,x in enumerate(vals) if x==min(vals)]
                 if len(fastest)==1: labels.append((label+'：'+('1号艇' if fastest[0]==1 else '2〜6号艇')))
+        if r.get('wave') is not None: labels.append('波高：'+('0〜2cm' if r['wave']<3 else '3〜5cm' if r['wave']<6 else '6cm以上'))
         if r.get('speed') is not None: labels.append('風速：'+('0〜2m/s' if r['speed']<3 else '3〜5m/s' if r['speed']<6 else '6m/s以上'))
         for label in labels:
             a=groups[label]; a[0]+=1; a[1]+=hit; a[2]+=exact
@@ -130,6 +134,7 @@ def evaluate(model, races):
 
 def main():
     from source import fetch
+    from ml import WinnerML, training_matrix, calibration
     ap=argparse.ArgumentParser(); ap.add_argument('--days',type=int,default=730); args=ap.parse_args()
     if not 14<=args.days<=730: ap.error('days must be 14–730')
     today=dt.datetime.now(ZoneInfo('Asia/Tokyo')).date(); SITE.mkdir(exist_ok=True)
@@ -140,43 +145,62 @@ def main():
             races=[r for r in rows if 'order' in r]; history.extend(races)
             if not races: missing.append(str(day))
             print(day,len(races),flush=True)
-    days=sorted(set(r['date'] for r in history)); split=days[max(1,int(len(days)*.8))] if len(days)>=5 else None
+    days=sorted(set(r['date'] for r in history)); split=days[-30] if len(days)>=60 else days[max(1,int(len(days)*.8))] if len(days)>=5 else None
     train=[r for r in history if split and r['date']<split]; test=[r for r in history if split and r['date']>=split]
     ready=len(train)>=100 and len(test)>=30
     validation_model=Model().fit(train) if ready else None
-    metrics=evaluate(validation_model,test) if ready else None
+    metrics=None; ml=None
+    if ready:
+        X,y,state,ordered=training_matrix(train)
+        ml=WinnerML(X,y,state); probs=ml.probabilities(test)
+        metrics=evaluate(validation_model,test,probs)
+        v4=evaluate(validation_model,test)
+        metrics['model_compare']=[dict(label='v4 統計',**{k:v4[k] for k in ('n','winner','triple','top3','logloss','roi')}),dict(label='v5 LightGBM',**{k:metrics[k] for k in ('n','winner','triple','top3','logloss','roi')})]
+        metrics['calibration']=calibration(probs,test)
+        metrics['windows']=[]
+        for window in (90,180,365,730):
+            cutoff=str(dt.date.fromisoformat(split)-dt.timedelta(days=window))
+            start=next((i for i,r in enumerate(ordered) if r['date']>=cutoff),len(ordered))
+            if start==0: stats=metrics
+            else:
+                wm=WinnerML(X[start*6:],y[start*6:],state); wp=wm.probabilities(test); stats=evaluate(validation_model,test,wp)
+            metrics['windows'].append(dict(days=window,actual_from=ordered[start]['date'],train_n=len(ordered)-start,**{k:stats[k] for k in ('n','winner','triple','top3','logloss','roi')}))
     replay=[]
     def complete(r): return all(b.get('ex') is not None and b.get('st') is not None for b in r['boats']) and wind_group(r) is not None
     if ready:
         m=validation_model; subset=[r for r in test if complete(r)]
-        stripped=lambda r:dict(r,wind=None,speed=None,boats=[dict(b,ex=None,st=None,course=None) for b in r['boats']])
-        a=evaluate(m,subset); b=evaluate(m,[stripped(r) for r in subset]); techniques=[r for r in test if r.get('tech') in range(1,7)]
+        stripped=lambda r:dict(r,wind=None,speed=None,wave=None,air=None,water=None,boats=[dict(b,ex=None,st=None,course=None) for b in r['boats']])
+        a=evaluate(m,subset,ml.probabilities(subset)); masked=[stripped(r) for r in subset]; b=evaluate(m,masked,ml.probabilities(masked)); techniques=[r for r in test if r.get('tech') in range(1,7)]
         metrics['preview']={'n':len(subset),'with':a['logloss'],'without':b['logloss'],'winner_with':a['winner'],'winner_without':b['winner'],'tech_n':len(techniques),'tech_acc':sum(max(range(6),key=lambda i:m.technique(r,r['boats'][r['order'][0]-1])[i])+1==r['tech'] for r in techniques)/len(techniques) if techniques else None}
         base_model=Model(use_stats=False).fit(train)
         base_metrics=evaluate(base_model,test)
-        metrics['stats_compare']={'n':len(test),'with':metrics['winner'],'without':base_metrics['winner'],'loss_with':metrics['logloss'],'loss_without':base_metrics['logloss']}
+        metrics['stats_compare']={'n':len(test),'with':v4['winner'],'without':base_metrics['winner'],'loss_with':v4['logloss'],'loss_without':base_metrics['logloss']}
         # Fixed holdout model, never fitted to replay outcomes. Last three available test dates.
         replay_days=set(sorted({r['date'] for r in test})[-3:])
-        for r in test:
+        for r,prob in zip(test,probs):
             if r['date'] not in replay_days: continue
-            p,triples=m.predict(r)
-            record={k:v for k,v in r.items() if k not in ('order','tech','actual_st','payout')}
+            p,triples=m.combinations(r,prob)
+            record={k:v for k,v in r.items() if k not in ('order','tech','actual_st','actual_course','payout')}
             record.update(replay=True,closed=False,prob=p,triples=triples,methods=[m.technique(r,b) for b in r['boats']] if sum(m.methods.get(('all',),[])) else None,actual_order=r['order'],actual_tech=r.get('tech'))
             replay.append(record)
     model=Model().fit(history) if ready else None
+    production=None
+    if ready:
+        X,y,state,_=training_matrix(history); production=WinnerML(X,y,state)
     cards=[]
     for day in (today,today+dt.timedelta(days=1)):
-        for r in fetch(day):
+        batch=fetch(day); live_probs=production.probabilities(batch) if production else [None]*len(batch)
+        for r,prob in zip(batch,live_probs):
             # Never publish a new forecast after the published deadline or for finished races.
             r['closed']=r['finished'] or r['invalid'] or r['closed_at']<=dt.datetime.now(ZoneInfo('Asia/Tokyo')).strftime('%Y-%m-%d %H:%M:%S')
             if model and not r['closed']:
-                p,triples=model.predict(r); r['prob']=p; r['triples']=triples
+                p,triples=model.combinations(r,prob); r['prob']=p; r['triples']=triples
                 r['methods']=[model.technique(r,b) for b in r['boats']] if sum(model.methods.get(('all',),[])) else None
                 for b in r['boats']:
                     n,total=model.st_history.get(b['id'],(0,0)); b['past_st']=total/n if n else None; b['past_st_n']=n
-            for k in ('order','tech','actual_st','payout'): r.pop(k,None)
+            for k in ('order','tech','actual_st','actual_course','payout'): r.pop(k,None)
             cards.append(r)
-    payload={'status':'ready' if ready else 'insufficient','updated':dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'),'history_n':len(history),'train_n':len(train),'from':days[0] if days else None,'to':days[-1] if days else None,'test_from':split,'missing':missing,'requested_days':args.days,'metrics':metrics,'cards':cards,'replay':replay,'stats_n':sum(all(all(b.get(k) is not None for k in ('national','local','motor2','motor3')) for b in r['boats']) for r in history),'preview_n':sum(complete(r) for r in history),'tech_n':sum(r.get('tech') in range(1,7) for r in history)}
+    payload={'version':5,'model':'LightGBM + v4 順位近似','status':'ready' if ready else 'insufficient','updated':dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'),'history_n':len(history),'train_n':len(train),'from':days[0] if days else None,'to':days[-1] if days else None,'test_from':split,'missing':missing,'requested_days':args.days,'metrics':metrics,'cards':cards,'replay':replay,'stats_n':sum(all(all(b.get(k) is not None for k in ('national','local','motor2','motor3')) for b in r['boats']) for r in history),'preview_n':sum(complete(r) for r in history),'tech_n':sum(r.get('tech') in range(1,7) for r in history)}
     if not ready: raise RuntimeError('学習・検証データ不足。既存公開版を保持します。')
     tmp=SITE/'data.tmp'; tmp.write_text(json.dumps(payload,ensure_ascii=False,separators=(',',':'),allow_nan=False),encoding='utf-8'); tmp.replace(SITE/'data.json')
     print('Historical races:',len(history),'schedule:',len(cards),'model ready:',ready,flush=True)

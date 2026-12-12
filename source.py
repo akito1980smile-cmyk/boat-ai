@@ -1,7 +1,7 @@
 """Unofficial Boatrace Open API v1 adapter; only preview fields enter prediction."""
 import json, datetime as dt, math, pathlib, urllib.request, urllib.error
 from zoneinfo import ZoneInfo
-CACHE=pathlib.Path(__file__).parent/'cache'/'api-v4'
+CACHE=pathlib.Path(__file__).parent/'cache'/'api-v5'
 def number(x,lo,hi):
     return x if type(x) in (float,int) and math.isfinite(x) and lo<=x<=hi else None
 def integer(x,lo,hi):
@@ -17,9 +17,9 @@ def parse(payload,day):
             for n in range(1,7):
                 b=racers.get(str(n)) or {}; p=pr.get(str(n)) or {}; rid=integer(b.get('number'),1,99999)
                 if not rid: break
-                boats.append({'n':n,'id':rid,'name':b.get('name') or '', 'avg_st':number(b.get('average_start_timing'),0,.99), 'ex':number(p.get('exhibition_time'),5,10), 'st':number(p.get('start_timing'),-.99,.99), 'course':integer(p.get('course_number'),1,6), 'national':number(b.get('national_win_rate'),0,10), 'local':number(b.get('local_win_rate'),0,10), 'motor2':number(b.get('motor_top_2_percent'),0,100), 'motor3':number(b.get('motor_top_3_percent'),0,100)})
+                boats.append({'n':n,'id':rid,'name':b.get('name') or '', 'avg_st':number(b.get('average_start_timing'),0,.99), 'ex':number(p.get('exhibition_time'),5,10), 'st':number(p.get('start_timing'),-.99,.99), 'course':integer(p.get('course_number'),1,6), 'national':number(b.get('national_win_rate'),0,10), 'local':number(b.get('local_win_rate'),0,10), 'motor2':number(b.get('motor_top_2_percent'),0,100), 'motor3':number(b.get('motor_top_3_percent'),0,100), 'motor':integer(b.get('motor_number'),1,999), 'national2':number(b.get('national_top_2_percent'),0,100), 'national3':number(b.get('national_top_3_percent'),0,100), 'local2':number(b.get('local_top_2_percent'),0,100), 'local3':number(b.get('local_top_3_percent'),0,100), 'boat2':number(b.get('boat_top_2_percent'),0,100), 'rank':integer(b.get('rank_number'),1,10), 'flying':integer(b.get('flying_count'),0,20)})
             if len(boats)!=6: continue
-            row={'venue':v,'race':rn,'date':str(day),'name':r.get('title') or '', 'closed_at':r['closed_at'],'boats':boats,'wind':integer(pre.get('wind_direction_number'),1,17),'speed':number(pre.get('wind_speed'),0,50)}
+            row={'venue':v,'race':rn,'date':str(day),'name':r.get('title') or '', 'closed_at':r['closed_at'],'boats':boats,'wind':integer(pre.get('wind_direction_number'),1,17),'speed':number(pre.get('wind_speed'),0,50), 'wave':number(pre.get('wave_height'),0,100), 'air':number(pre.get('air_temperature'),-20,60), 'water':number(pre.get('water_temperature'),-10,60)}
             ranks=[(rr.get(str(n)) or {}).get('place_number') for n in range(1,7)]
             row['finished']=any(type(x) is int and 1<=x<=6 for x in ranks)
             row['invalid']=bool(res.get('refunds')) or '同着' in (res.get('remarks') or '') or any(x in (14,15,16) for x in ranks)
@@ -28,6 +28,7 @@ def parse(payload,day):
                 if all((rr.get(str(b['n'])) or {}).get('number') in (None,b['id']) for b in boats):
                     row['order']=[ranks.index(i)+1 for i in (1,2,3)]
                     row['tech']=integer(res.get('technique_number'),1,6)
+                    row['actual_course']=[integer((rr.get(str(n)) or {}).get('course_number'),1,6) for n in range(1,7)]
                     row['actual_st']=[number((rr.get(str(n)) or {}).get('start_timing'),-.99,.99) for n in range(1,7)]
                     ps=(res.get('payouts') or {}).get('trifecta') or []
                     if len(ps)==1 and ps[0].get('combination')=='-'.join(map(str,row['order'])) and integer(ps[0].get('amount'),1,100000000): row['payout']=ps[0]['amount']
@@ -40,7 +41,7 @@ def fetch(day):
     root='api' if day.year>=today.year-1 else 'api-archive'
     url=f'https://boatraceopenapi.github.io/{root}/v1/{day.year}/{day:%Y%m%d}.json'
     try:
-        with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'BoatAI-Research/4.0'}),timeout=15) as f: raw=json.load(f)
+        with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'BoatAI-Research/5.0'}),timeout=15) as f: raw=json.load(f)
         rows=parse(raw,day)
         if rows and day<today and all(r['finished'] or r['invalid'] for r in rows):
             CACHE.mkdir(parents=True,exist_ok=True); path.write_text(json.dumps(rows,ensure_ascii=False),encoding='utf-8')
