@@ -1,0 +1,148 @@
+"""Build a mobile static race analysis app from official daily archives."""
+import argparse, collections, datetime as dt, itertools, json, math, pathlib, re, time
+from zoneinfo import ZoneInfo
+ROOT=pathlib.Path(__file__).parent
+CACHE=ROOT/'cache'; SITE=ROOT/'site'
+VENUES='桐生 戸田 江戸川 平和島 多摩川 浜名湖 蒲郡 常滑 津 三国 びわこ 住之江 尼崎 鳴門 丸亀 児島 宮島 徳山 下関 若松 芦屋 福岡 唐津 大村'.split()
+ORDERS=list(itertools.permutations(range(6),3))
+def one_group(order):
+    """Boat 1 finishes second, third, or outside the top three. Caller excludes winner 1."""
+    return 0 if order[1]==1 else 1 if order[2]==1 else 2
+
+def wind_group(r):
+    d,s=r.get('wind'),r.get('speed')
+    if s is None or d is None: return None
+    direction='calm' if d==17 or s==0 else 'tail' if 3<=d<=7 else 'head' if 11<=d<=15 else 'cross'
+    return direction, min(2,int(s//3))
+
+def feature_keys(r,b):
+    n=b['n']; out=[]
+    for field in ('ex','st'):
+        vals=[x.get(field) for x in r['boats']]
+        if all(x is not None for x in vals):
+            # Exhibition flying starts are a separate category, not a speed bonus.
+            x=b[field]; rank=sum(y<x for y in vals)+1
+            out.append((field,n,'F' if field=='st' and x<0 else rank))
+    if b.get('avg_st') is not None: out.append(('avg_st',n,min(5,int(b['avg_st']/.05))))
+    if b.get('course') is not None: out.append(('course',n,b['course']))
+    w=wind_group(r)
+    if w: out.append(('wind',n,r['venue'],*w))
+    return out
+
+class Model:
+    def __init__(self):
+        self.counts=collections.defaultdict(lambda:[0,0]); self.n=0
+        self.upset_counts=collections.defaultdict(lambda:[0,0,0])
+        self.features=collections.defaultdict(lambda:[0,0]); self.methods=collections.defaultdict(lambda:[0]*6); self.st_history=collections.defaultdict(lambda:[0,0.0])
+    def fit(self,races):
+        for r in races:
+            self.n+=1
+            winner=r['order'][0]
+            for b in r['boats']:
+                for k in feature_keys(r,b):
+                    c=self.features[k]; c[0]+=1; c[1]+=int(b['n']==winner)
+                st=(r.get('actual_st') or [None]*6)[b['n']-1]
+                if st is not None and st>=0:
+                    a=self.st_history[b['id']]; a[0]+=1; a[1]+=st
+            if r.get('tech') in range(1,7):
+                b=r['boats'][winner-1]
+                for k in self.method_keys(r,b): self.methods[k][r['tech']-1]+=1
+            if winner!=1:
+                group=one_group(r['order'])
+                for k in [(winner,), (r['venue'],winner)]: self.upset_counts[k][group]+=1
+            for b in r['boats']:
+                for k in [('boat',b['n']),('venue',r['venue'],b['n']),('racer',b['id']),('rb',b['id'],b['n'])]:
+                    c=self.counts[k]; c[0]+=1; c[1]+=int(b['n']==r['order'][0])
+        return self
+    def rate(self,k,prior,strength):
+        n,w=self.counts.get(k,(0,0)); return (w+prior*strength)/(n+strength)
+    def method_keys(self,r,b):
+        return [("all",),("boat",b['n']),("venue",r['venue'],b['n']),("racer",b['id'],b['n'])]+[("feature",)+k for k in feature_keys(r,b)]
+    def technique(self,r,b):
+        p=[1/6]*6
+        for k in self.method_keys(r,b):
+            c=self.methods.get(k,[0]*6); n=sum(c)
+            if n: p=[(x+60*y)/(n+60) for x,y in zip(c,p)]
+        return p
+    def predict(self,r):
+        vals=[]
+        for b in r['boats']:
+            g=self.rate(('boat',b['n']),1/6,60)
+            v=self.rate(('venue',r['venue'],b['n']),g,80)
+            a=self.rate(('racer',b['id']),1/6,40)
+            # Relative racer strength adjusts venue/boat baseline; smooth racer-boat observations.
+            base=min(.95,max(.005,v*(a/(1/6))**.65))
+            score=self.rate(('rb',b['id'],b['n']),base,35)
+            for k in feature_keys(r,b):
+                n,w=self.features.get(k,(0,0)); prior=v if k[0]=='wind' else g
+                observed=(w+100*prior)/(n+100)
+                score*=max(.4,min(2.5,observed/max(.005,prior)))**.65
+            vals.append(score)
+        total=sum(vals); probs=[v/total for v in vals]
+        triples=[{'order':[i+1,j+1,k+1],'p':probs[i]*probs[j]/(1-probs[i])*probs[k]/(1-probs[i]-probs[j])} for i,j,k in ORDERS]
+        # Preserve every winner marginal; calibrate boat 1's finish given each alternative winner.
+        for winner in range(2,7):
+            subset=[c for c in triples if c['order'][0]==winner]
+            masses=[sum(c['p'] for c in subset if one_group(c['order'])==j) for j in range(3)]
+            prior=[m/probs[winner-1] for m in masses]
+            global_counts=self.upset_counts.get((winner,),[0,0,0])
+            regional=self.upset_counts.get((r['venue'],winner),[0,0,0])
+            global_rates=[(c+60*p)/(sum(global_counts)+60) for c,p in zip(global_counts,prior)]
+            rates=[(c+80*p)/(sum(regional)+80) for c,p in zip(regional,global_rates)]
+            for c in subset:
+                j=one_group(c['order']); c['p']*=probs[winner-1]*rates[j]/masses[j]
+        triples.sort(key=lambda x:-x['p'])
+        return probs,triples
+
+def evaluate(model, races):
+    n=len(races); w=t=top3=eligible=paid=0; loss=0; by=collections.defaultdict(lambda:[0,0,0])
+    upsets=upset_w=upset_rank=0; brier=upset_sum=0.0
+    for r in races:
+        p, combos=model.predict(r); pred=max(range(6),key=lambda i:p[i])+1
+        hit=pred==r['order'][0]; exact=combos[0]['order']==r['order']; w+=hit; t+=exact
+        top3+=any(c['order']==r['order'] for c in combos[:3]); loss-=math.log(max(1e-12,p[r['order'][0]-1])); a=by[r['venue']]; a[0]+=1;a[1]+=hit;a[2]+=exact
+        non1=r['order'][0]!=1; q=1-p[0]; upset_sum+=q; brier+=(q-int(non1))**2
+        if non1:
+            upsets+=1; upset_w+=int(max(range(1,6),key=lambda i:p[i])+1==r['order'][0])
+            masses=[sum(c['p'] for c in combos if c['order'][0]!=1 and one_group(c['order'])==j) for j in range(3)]
+            upset_rank+=int(max(range(3),key=lambda i:masses[i])==one_group(r['order']))
+        if 'payout' in r: eligible+=1; paid+=r['payout'] if exact else 0
+    return {'upset':{'n':upsets,'observed':upsets/n if n else None,'predicted_mean':upset_sum/n if n else None,'brier':brier/n if n else None,'winner':upset_w/upsets if upsets else None,'one_rank':upset_rank/upsets if upsets else None},'n':n,'winner':w/n if n else None,'triple':t/n if n else None,'top3':top3/n if n else None,'logloss':loss/n if n else None,'roi':paid/(100*eligible) if eligible else None,'roi_n':eligible,'by_venue':[{'venue':k,'n':a[0],'winner':a[1]/a[0],'triple':a[2]/a[0]} for k,a in sorted(by.items())]}
+
+def main():
+    from source import fetch
+    ap=argparse.ArgumentParser(); ap.add_argument('--days',type=int,default=90); args=ap.parse_args()
+    if not 14<=args.days<=730: ap.error('days must be 14–730')
+    today=dt.datetime.now(ZoneInfo('Asia/Tokyo')).date(); SITE.mkdir(exist_ok=True)
+    history=[]; missing=[]
+    for i in range(args.days,0,-1):
+        day=today-dt.timedelta(days=i); rows=fetch(day); races=[r for r in rows if 'order' in r]; history.extend(races)
+        if not races: missing.append(str(day))
+        print(day,len(races),flush=True)
+    days=sorted(set(r['date'] for r in history)); split=days[max(1,int(len(days)*.8))] if len(days)>=5 else None
+    train=[r for r in history if split and r['date']<split]; test=[r for r in history if split and r['date']>=split]
+    ready=len(train)>=100 and len(test)>=30
+    metrics=evaluate(Model().fit(train),test) if ready else None
+    def complete(r): return all(b.get('ex') is not None and b.get('st') is not None for b in r['boats']) and wind_group(r) is not None
+    if ready:
+        m=Model().fit(train); subset=[r for r in test if complete(r)]
+        stripped=lambda r:dict(r,wind=None,speed=None,boats=[dict(b,ex=None,st=None,course=None) for b in r['boats']])
+        a=evaluate(m,subset); b=evaluate(m,[stripped(r) for r in subset]); techniques=[r for r in test if r.get('tech') in range(1,7)]
+        metrics['preview']={'n':len(subset),'with':a['logloss'],'without':b['logloss'],'winner_with':a['winner'],'winner_without':b['winner'],'tech_n':len(techniques),'tech_acc':sum(max(range(6),key=lambda i:m.technique(r,r['boats'][r['order'][0]-1])[i])+1==r['tech'] for r in techniques)/len(techniques) if techniques else None}
+    model=Model().fit(history) if ready else None
+    cards=[]
+    for day in (today,today+dt.timedelta(days=1)):
+        for r in fetch(day):
+            # Never publish a new forecast after the published deadline or for finished races.
+            r['closed']=r['finished'] or r['invalid'] or r['closed_at']<=dt.datetime.now(ZoneInfo('Asia/Tokyo')).strftime('%Y-%m-%d %H:%M:%S')
+            if model and not r['closed']:
+                p,triples=model.predict(r); r['prob']=p; r['triples']=triples
+                r['methods']=[model.technique(r,b) for b in r['boats']] if sum(model.methods.get(('all',),[])) else None
+                for b in r['boats']:
+                    n,total=model.st_history.get(b['id'],(0,0)); b['past_st']=total/n if n else None; b['past_st_n']=n
+            for k in ('order','tech','actual_st','payout'): r.pop(k,None)
+            cards.append(r)
+    payload={'status':'ready' if ready else 'insufficient','updated':dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'),'history_n':len(history),'train_n':len(train),'from':days[0] if days else None,'to':days[-1] if days else None,'test_from':split,'missing':missing,'requested_days':args.days,'metrics':metrics,'cards':cards,'preview_n':sum(complete(r) for r in history),'tech_n':sum(r.get('tech') in range(1,7) for r in history)}
+    tmp=SITE/'data.tmp'; tmp.write_text(json.dumps(payload,ensure_ascii=False,separators=(',',':'),allow_nan=False),encoding='utf-8'); tmp.replace(SITE/'data.json')
+    print('Historical races:',len(history),'schedule:',len(cards),'model ready:',ready,flush=True)
+if __name__=='__main__': main()
