@@ -27,14 +27,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
       - name: Cache date (JST)
         id: cachedate
         run: echo "day=$(TZ=Asia/Tokyo date +%F)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
         with:
           path: cache
-          key: boat-data-v4-${{ steps.cachedate.outputs.day }}-${{ inputs.days || '730' }}
-          restore-keys: boat-data-v4-
+          key: boat-data-v5-${{ steps.cachedate.outputs.day }}-${{ inputs.days || '730' }}
+          restore-keys: boat-data-v5-
       - run: python -m unittest discover -s tests
       - run: python build.py --days "$DAYS"
         env:
