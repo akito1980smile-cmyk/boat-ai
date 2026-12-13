@@ -1,4 +1,4 @@
-name: 競艇AI データ更新・公開
+name: 競艇AI データ更新・公開 v9
 on:
   push:
     branches: [main]
@@ -8,6 +8,10 @@ on:
         description: 過去データ日数（14〜730）
         default: '730'
         required: true
+      force_train:
+        description: 学習済みモデルを無視して再学習
+        type: boolean
+        default: false
   schedule:
     - cron: '7,27,47 0-13,23 * * *'
     - cron: '35 21 * * *'
@@ -22,72 +26,98 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    env:
+      DAYS: ${{ inputs.days || '730' }}
+      FORCE: ${{ inputs.force_train || false }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Verify v8 source files
+          cache: pip
+      - name: Verify v9 source files
         run: |
-          python - <<'PYCODE'
+          python - <<'PY'
           from pathlib import Path
-          checks = {'site/index.html': 'BOAT AI / V8',
-                    'site/app.js': 'v8 展開連動LightGBM'}
-          errors = []
-          for required in ('v8.py', 'tests/test_v8.py'):
-              if not Path(required).is_file(): errors.append(f'{required}: missing')
-          for path, marker in checks.items():
-              p = Path(path)
-              if not p.is_file() or marker not in p.read_text(encoding='utf-8'):
-                  errors.append(f'{path}: expected {marker!r}; upload v8 file')
-              else:
-                  print(f'OK: {path}')
-          if errors:
-              raise SystemExit('\n'.join(errors))
-          PYCODE
+          checks={'site/index.html':'BOAT AI / V9','site/app.js':'v9 高速更新LightGBM','site/sw.js':'boat-ai-shell-v9','build.py':"'version':9"}
+          for name,marker in checks.items():
+              if not Path(name).is_file() or marker not in Path(name).read_text(encoding='utf-8'):raise SystemExit(f'{name}: v9 marker missing')
+          for name in ('model_store.py','tests/test_v9.py','source.py'):
+              if not Path(name).is_file():raise SystemExit(f'{name}: missing')
+          print('OK v9 source files')
+          PY
       - run: python -m pip install -r requirements.txt
       - name: Cache date (JST)
-        id: cachedate
+        id: date
         run: echo "day=$(TZ=Asia/Tokyo date +%F)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
+      - name: Restore daily model
+        id: model
+        uses: actions/cache/restore@v4
+        with:
+          path: model-cache/daily.json.gz
+          key: boat-model-v9-${{ hashFiles('*.py', 'requirements.txt') }}-${{ steps.date.outputs.day }}-${{ env.DAYS }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            boat-model-v9-${{ hashFiles('*.py', 'requirements.txt') }}-${{ steps.date.outputs.day }}-${{ env.DAYS }}-
+      - name: Check restored model
+        id: check
+        run: |
+          if [ "$FORCE" = true ] || [ ! -s model-cache/daily.json.gz ]; then
+            echo 'train=true' >> "$GITHUB_OUTPUT"
+          elif python -c "import model_store,datetime; from zoneinfo import ZoneInfo; import os; model_store.load('model-cache/daily.json.gz',datetime.datetime.now(ZoneInfo('Asia/Tokyo')).date(),int(os.environ['DAYS']))"; then
+            echo 'train=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'train=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Restore historical data (training only)
+        if: steps.check.outputs.train == 'true'
+        uses: actions/cache/restore@v4
         with:
           path: cache
-          key: boat-data-v8-${{ steps.cachedate.outputs.day }}-${{ inputs.days || '730' }}
+          key: boat-data-v9-${{ steps.date.outputs.day }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
+            boat-data-v9-
             boat-data-v8-
             boat-data-v7-
             boat-data-v6-
             boat-data-v5-
-      - run: python -m unittest discover -s tests
-      - run: python build.py --days "$DAYS"
-        env:
-          DAYS: ${{ inputs.days || '730' }}
-      - name: Verify v8 publication
+      - name: Unit tests (training only)
+        if: steps.check.outputs.train == 'true'
+        run: python -m unittest discover -s tests
+      - name: Train once or refresh live data
+        id: update
         run: |
-          python - <<'PYCODE'
+          rm -f model-cache/trained.flag
+          if [ "$FORCE" = true ] || [ '${{ steps.check.outputs.train }}' = true ]; then
+            python build.py --days "$DAYS" --reuse-model --force-train
+          else
+            python build.py --days "$DAYS" --reuse-model
+          fi
+          if [ -f model-cache/trained.flag ]; then echo 'trained=true' >> "$GITHUB_OUTPUT"; fi
+      - name: Verify v9 publication
+        run: |
+          python - <<'PY'
           import json
           from pathlib import Path
-          p = json.loads(Path('site/data.json').read_text(encoding='utf-8'))
-          metrics = p.get('metrics') or {}
-          compare = metrics.get('conditional_compare')
-          print(f"version={p.get('version')!r}, status={p.get('status')!r}")
-          print(f"conditional_compare count={len(compare) if isinstance(compare, list) else 'missing'}")
-          errors = []
-          if p.get('version') != 8:
-              errors.append('site/data.json: version is not 8; check build.py')
-          if p.get('status') != 'ready':
-              errors.append('site/data.json: status is not ready')
-          if not isinstance(compare, list) or len(compare) != 3:
-              errors.append('site/data.json: conditional_compare must contain 3 entries; check build.py and v8.py')
-          for path, marker in {'site/index.html': 'BOAT AI / V8', 'site/app.js': 'v8 展開連動LightGBM'}.items():
-              if marker not in Path(path).read_text(encoding='utf-8'):
-                  errors.append(f'{path}: v8 marker missing')
-          if len(metrics.get('scenario_compare') or []) != 2:
-              errors.append('site/data.json: scenario_compare missing; check build.py and v8.py')
-          if errors:
-              raise SystemExit('\n'.join(errors))
-          print('OK: v8 publication checks passed')
-          PYCODE
+          p=json.loads(Path('site/data.json').read_text(encoding='utf-8'))
+          assert p['version']==9 and p['status']=='ready' and p['trained_at'] and p['updated']
+          assert p['update_mode'] in ('trained','reused') and len(p['live_reports'])==2
+          assert len(p['metrics']['conditional_compare'])==3 and len(p['metrics']['scenario_compare'])==2
+          assert p['live_reports'][0]['state']!='error'
+          assert 'BOAT AI / V9' in Path('site/index.html').read_text(encoding='utf-8')
+          print('OK v9 publication:',p['update_mode'],p['history_n'],len(p['cards']))
+          PY
+      - name: Save daily model
+        if: steps.update.outputs.trained == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: model-cache/daily.json.gz
+          key: boat-model-v9-${{ hashFiles('*.py', 'requirements.txt') }}-${{ steps.date.outputs.day }}-${{ env.DAYS }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Save historical data
+        if: steps.update.outputs.trained == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: cache
+          key: boat-data-v9-${{ steps.date.outputs.day }}-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
