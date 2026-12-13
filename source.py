@@ -35,25 +35,38 @@ def parse(payload,day):
             rows.append(row)
     return rows
 
-def fetch(day):
+def fetch_with_status(day,force=False):
     today=dt.datetime.now(ZoneInfo('Asia/Tokyo')).date(); path=CACHE/f'{day}.json'
+    cached=None
     if day<today and path.exists():
         try:
-            cached=json.loads(path.read_text(encoding='utf-8'))
-            if isinstance(cached,list) and cached and all(r.get('finished') or r.get('invalid') for r in cached):return cached
+            candidate=json.loads(path.read_text(encoding='utf-8'))
+            if isinstance(candidate,list) and candidate and all(r.get('finished') or r.get('invalid') for r in candidate):cached=candidate
         except (OSError,ValueError,TypeError,AttributeError):pass
+    if cached is not None and not force:return cached,{'state':'cache','count':len(cached)}
     root='api' if day.year>=today.year-1 else 'api-archive'
     url=f'https://boatraceopenapi.github.io/{root}/v1/{day.year}/{day:%Y%m%d}.json'
+    error=None
     for attempt in range(3):
         try:
-            with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'BoatAI-Research/8.0'}),timeout=15) as f: raw=json.load(f)
+            with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'BoatAI-Research/9.0','Cache-Control':'no-cache'}),timeout=15) as f: raw=json.load(f)
+            if not isinstance(raw.get('programs',{}).get('stadiums'),dict):raise ValueError('programs.stadiums missing')
             rows=parse(raw,day)
-            if rows and day<today and all(r['finished'] or r['invalid'] for r in rows):
+            if not rows and raw['programs']['stadiums']:raise ValueError('programs present but no usable cards')
+            now=dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds')
+            if day<today and rows and all(r['finished'] or r['invalid'] for r in rows):
+                if cached is not None and len(rows)<len(cached):raise ValueError('historical response has fewer races than cache')
                 CACHE.mkdir(parents=True,exist_ok=True)
                 tmp=path.with_suffix('.tmp');tmp.write_text(json.dumps(rows,ensure_ascii=False),encoding='utf-8');tmp.replace(path)
-            return rows
+            elif cached is not None:raise ValueError('historical response not complete')
+            return rows,{'state':'ok' if rows else 'empty','count':len(rows),'fetched_at':now}
         except (OSError,ValueError,KeyError,TypeError,AttributeError) as e:
-            print(f'WARN {day} attempt {attempt+1}: {e}',flush=True)
+            error=f'{type(e).__name__}: {e}'
+            print(f'WARN {day} attempt {attempt+1}: {error}',flush=True)
             if isinstance(e,urllib.error.HTTPError) and e.code in (403,404):break
             if attempt<2:time.sleep(2**attempt)
-    return []
+    if cached is not None:return cached,{'state':'fallback','count':len(cached),'error':error}
+    return [],{'state':'error','count':0,'error':error}
+
+def fetch(day):
+    return fetch_with_status(day)[0]

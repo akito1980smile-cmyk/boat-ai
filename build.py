@@ -132,19 +132,61 @@ def evaluate(model, races, probabilities=None, forecasts=None):
         if 'payout' in r: eligible+=1; paid+=r['payout'] if exact else 0
     return {'baseline':base/n if n else None,'groups':[{'label':k,'n':a[0],'winner':a[1]/a[0],'triple':a[2]/a[0]} for k,a in sorted(groups.items())],'upset':{'n':upsets,'observed':upsets/n if n else None,'predicted_mean':upset_sum/n if n else None,'brier':brier/n if n else None,'winner':upset_w/upsets if upsets else None,'one_rank':upset_rank/upsets if upsets else None},'n':n,'winner':w/n if n else None,'triple':t/n if n else None,'top3':top3/n if n else None,'logloss':loss/n if n else None,'roi':paid/(100*eligible) if eligible else None,'roi_n':eligible,'by_venue':[{'venue':k,'n':a[0],'winner':a[1]/a[0],'triple':a[2]/a[0]} for k,a in sorted(by.items())]}
 
+def publish_live(today,production,st_history,payload,fetcher,strict=False,mode='trained'):
+    cards=[]; reports=[]
+    for day in (today,today+dt.timedelta(days=1)):
+        batch,report=fetcher(day);reports.append(dict(date=str(day),**report))
+        if strict and day==today and report['state']=='error':
+            raise RuntimeError('当日番組表の取得失敗。前回公開版を保持します: '+str(report.get('error')))
+        cutoff=dt.datetime.now(ZoneInfo('Asia/Tokyo')).strftime('%Y-%m-%d %H:%M:%S')
+        active=[r for r in batch if not(r['finished'] or r['invalid'] or r['closed_at']<=cutoff)]
+        live_probs=iter(production.forecasts(active))
+        for r in batch:
+            r['closed']=r['finished'] or r['invalid'] or r['closed_at']<=cutoff
+            prob=None if r['closed'] else next(live_probs)
+            r['preview_counts']={k:sum(b.get(k) is not None for b in r['boats']) for k in ('ex','st','course')}
+            r['preview_counts']['weather']=int(r.get('wind') is not None and r.get('speed') is not None)
+            r['fetched_at']=report.get('fetched_at')
+            if not r['closed']:
+                p,triples,methods=prob;r.update(prob=p,triples=triples,methods=methods)
+                for b in r['boats']:
+                    n,total=st_history.get(b['id'],(0,0)); b['past_st']=total/n if n else None; b['past_st_n']=n
+            for k in ('order','tech','actual_st','actual_course','payout'):r.pop(k,None)
+            cards.append(r)
+    if strict and today!=dt.datetime.now(ZoneInfo('Asia/Tokyo')).date():raise RuntimeError('日付が変わったため再実行してください')
+    payload=dict(payload,cards=cards,live_reports=reports,update_mode=mode,updated=dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'))
+    tmp=SITE/'data.tmp';tmp.write_text(json.dumps(payload,ensure_ascii=False,separators=(',',':'),allow_nan=False),encoding='utf-8');tmp.replace(SITE/'data.json')
+    print('Historical races:',payload['history_n'],'schedule:',len(cards),'mode:',mode,flush=True)
+
+
 def main():
-    from source import fetch
+    from source import fetch, fetch_with_status
+    import model_store
     from ml import WinnerML, training_matrix, calibration
     from v6 import RankAI, matrix
     from v7 import ConditionalAI, conditional_metrics
     from v8 import ScenarioAI, scenario_metrics
-    ap=argparse.ArgumentParser(); ap.add_argument('--days',type=int,default=730); args=ap.parse_args()
+    ap=argparse.ArgumentParser(); ap.add_argument('--days',type=int,default=730); ap.add_argument('--reuse-model',action='store_true'); ap.add_argument('--force-train',action='store_true'); args=ap.parse_args()
     if not 14<=args.days<=730: ap.error('days must be 14–730')
     today=dt.datetime.now(ZoneInfo('Asia/Tokyo')).date(); SITE.mkdir(exist_ok=True)
-    history=[]; missing=[]
+    model_path=ROOT/'model-cache'/'daily.json.gz'
+    if args.reuse_model and not args.force_train:
+        try:
+            production,st_history,payload=model_store.load(model_path,today,args.days)
+        except Exception as e:
+            print('Model cache unavailable; training:',str(e),flush=True)
+        else:
+            print('MODEL REUSED: daily training skipped',flush=True)
+            publish_live(today,production,st_history,payload,fetch_with_status,strict=True,mode='reused')
+            return
+    history=[]; missing=[]; fetch_reports=[]
     requested=[today-dt.timedelta(days=i) for i in range(args.days,0,-1)]
+    def historical(day):
+        if args.reuse_model:return fetch_with_status(day,force=(today-day).days<=2)
+        rows=fetch(day);return rows,{'state':'ok' if rows else 'empty','count':len(rows)}
     with ThreadPoolExecutor(max_workers=4) as pool:
-        for day,rows in zip(requested,pool.map(fetch,requested)):
+        for day,(rows,report) in zip(requested,pool.map(historical,requested)):
+            if report['state'] in ('error','fallback') or not rows:fetch_reports.append(dict(date=str(day),**report))
             races=[r for r in rows if 'order' in r]; history.extend(races)
             if not races: missing.append(str(day))
             print(day,len(races),flush=True)
@@ -220,21 +262,13 @@ def main():
     production=None
     if ready:
         X,state,ordered=matrix(history); production=ScenarioAI(X,state,ordered); del X
-    cards=[]
-    for day in (today,today+dt.timedelta(days=1)):
-        batch=fetch(day); live_probs=production.forecasts(batch) if production else [None]*len(batch)
-        for r,prob in zip(batch,live_probs):
-            # Never publish a new forecast after the published deadline or for finished races.
-            r['closed']=r['finished'] or r['invalid'] or r['closed_at']<=dt.datetime.now(ZoneInfo('Asia/Tokyo')).strftime('%Y-%m-%d %H:%M:%S')
-            if model and not r['closed']:
-                p,triples,methods=prob; r['prob']=p; r['triples']=triples
-                r['methods']=methods
-                for b in r['boats']:
-                    n,total=model.st_history.get(b['id'],(0,0)); b['past_st']=total/n if n else None; b['past_st_n']=n
-            for k in ('order','tech','actual_st','actual_course','payout'): r.pop(k,None)
-            cards.append(r)
-    payload={'version':8,'model':'LightGBM スタート隊形・決まり手連動','status':'ready' if ready else 'insufficient','updated':dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'),'history_n':len(history),'train_n':len(train),'from':days[0] if days else None,'to':days[-1] if days else None,'test_from':split,'missing':missing,'requested_days':args.days,'metrics':metrics,'cards':cards,'replay':replay,'stats_n':sum(all(all(b.get(k) is not None for k in ('national','local','motor2','motor3')) for b in r['boats']) for r in history),'preview_n':sum(complete(r) for r in history),'tech_n':sum(r.get('tech') in range(1,7) for r in history)}
     if not ready: raise RuntimeError('学習・検証データ不足。既存公開版を保持します。')
-    tmp=SITE/'data.tmp'; tmp.write_text(json.dumps(payload,ensure_ascii=False,separators=(',',':'),allow_nan=False),encoding='utf-8'); tmp.replace(SITE/'data.json')
-    print('Historical races:',len(history),'schedule:',len(cards),'model ready:',ready,flush=True)
+    payload={'version':9,'model':'LightGBM スタート隊形・決まり手連動 (v8モデル)','status':'ready','trained_at':dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'),'history_n':len(history),'train_n':len(train),'from':days[0],'to':days[-1],'test_from':split,'missing':missing,'history_reports':fetch_reports,'requested_days':args.days,'metrics':metrics,'replay':replay,'stats_n':sum(all(all(b.get(k) is not None for k in ('national','local','motor2','motor3')) for b in r['boats']) for r in history),'preview_n':sum(complete(r) for r in history),'tech_n':sum(r.get('tech') in range(1,7) for r in history)}
+    if args.reuse_model:
+        model_store.save(model_path,today,args.days,production,dict(model.st_history),payload)
+        (model_path.parent/'trained.flag').write_text('trained',encoding='utf-8')
+        print('MODEL TRAINED: daily cache created',flush=True)
+        publish_live(today,production,model.st_history,payload,fetch_with_status,strict=True,mode='trained')
+    else:
+        publish_live(today,production,model.st_history,payload,lambda day:(fetch(day),{'state':'test_or_local'}),mode='trained')
 if __name__=='__main__': main()
