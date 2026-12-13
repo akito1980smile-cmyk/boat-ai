@@ -1,26 +1,29 @@
-# 競艇AI予想 v7 — 6艇相互関係・条件付き着順LightGBM
+# 競艇AI予想 v8 — 展示スタート隊形・1マーク展開推定・決まり手連動
 
-既存の boat-ai GitHub Pages を更新する版です。過去検証は利益や的中を保証しません。20歳未満の舟券購入は禁止です。
+既存の boat-ai GitHub Pages 更新版。レース前の確率は不確実であり、的中や利益を保証しません。20歳未満の舟券購入は禁止です。
 
-## 更新方法（Windows・GitHub Web）
+## 更新（v7から）
 
-1. ZIPを新規フォルダに展開。main の Upload files で `build.py`, `source.py`, `ml.py`, `v6.py`, **`v7.py`**, `requirements.txt`, `README.md`, `.gitignore` を登録。ZIP自体を登録しないでください。
-2. https://github.com/akito1980smile-cmyk/boat-ai/upload/main/site で **site 内のファイル** を上書き。`site/site` にしないこと。特に index.html、app.js、sw.js、manifest.webmanifest が重要です。tests も `/upload/main/tests` で中身を上書き。各操作で Commit changes。
-3. https://github.com/akito1980smile-cmyk/boat-ai/edit/main/.github/workflows/pages.yml で ZIP 内の `.github/workflows/pages.yml` の全文に置き換え、Commit changes。途中の旧設定による処理は失敗することがあります。最後のコミットの実行を確認してください。
-4. Actions の最後の build/deploy が成功したら https://akito1980smile-cmyk.github.io/boat-ai/index.html?v=7 を開く。Ctrl+F5 またはシークレットウィンドウで BOAT AI / V7 と「学習済み v7 条件付きLightGBM」を確認。
-5. 「学習・検証」の v4・v5・v6・v7 同一期間比較および「条件付き着順の精度比較」を確認。公開URL、Pages設定、Safariのホーム画面追加は従来のままです。
+1. ZIPを新しいフォルダに展開。https://github.com/akito1980smile-cmyk/boat-ai/upload/main で `build.py`, `source.py`, `v8.py`, `README.md` を登録。v7の `ml.py`, `v6.py`, `v7.py`, `requirements.txt` は維持（完全版ZIPにも同梱）。
+2. https://github.com/akito1980smile-cmyk/boat-ai/upload/main/site で ZIP の site 内の `index.html`, `app.js`, `sw.js`, `manifest.webmanifest` を上書き。`site/site` にしない。既存 data.json とアイコンは維持してよい（データはビルド時に生成）。
+3. https://github.com/akito1980smile-cmyk/boat-ai/upload/main/tests で `test_v8.py` を追加。他のテストは維持。
+4. https://github.com/akito1980smile-cmyk/boat-ai/edit/main/.github/workflows/pages.yml で `.github/workflows/pages.yml` の全文を上書き。各操作で Commit changes。途中の旧設定での実行は失敗する場合があります。最後のコミットの実行を確認。
+5. build/deploy の成功後、https://akito1980smile-cmyk.github.io/boat-ai/index.html?v=8 を開き、Ctrl+F5 またはシークレットウィンドウで BOAT AI / V8 と「学習済み v8 展開連動LightGBM」を確認。既存の公開URL、Pages設定、Safariのホーム画面追加はそのまま。
 
-## 変更内容
+## モデルの変更
 
-- 1着確率は v6 の固定重みアンサンブル（90/180/365/730日枠、1号艇敗戦専用分類器を含む）を維持。今回の変更は2・3着条件付きモデル。決まり手モデルもv6を維持。
-- 2着分類器は実際の1着艇を除く5候補、3着分類器は実際の1・2着艇を除く4候補で学習。先行艇の特徴、候補艇との差、艇番距離、全6艇の艇番順の展示・ST・能力・モーターなどを使用。学習時の実際の先行着順は条件ラベルであり、推論時は全仮定を列挙するため対象レースの実際の結果は不要。
-- P(a,b,c)=P(a)P(b|a)P(c|a,b)。各条件内で正規化し、120通りを合計1にする。1着の周辺確率はv6と一致。120クラスを直接学習する方式ではない。
-- レース予想画面で仮定の1着・2着を変更して条件付き確率を閲覧できる。締切後は新規予測を非表示。
-- 同じ直近30取得日のv4/v5/v6/v7比較。先行着順を実際の結果に固定した条件付き2・3着の精度/対数損失と3連単全体の対数損失も比較。条件付き診断値はレース前の的中率ではない。別の直前30取得日でもv7を独立検証（100日以上取得時）。
-- v6の履歴特徴、展示情報マスク比較、1号艇敗戦分析、決まり手、過去再現等は継承。モーター交換は公式日ではなく稼働間隔・公表率リセットからの推定。オッズ未反映。
-- 730日は取得上限（検証期間を含む）。過去最終版の展示情報と実際の締切前情報は異なる場合がある。回収率は最上位3連単1点各100円の仮想過去検証。公開処理はv7のHTML/JS/生成データを検証してから実施。前版キャッシュ再利用。20分間隔の更新設定は継承したが計算量が増えるため遅延・タイムアウト・実行時間制限の可能性がある。
+- v7の1着確率（90/180/365/730日アンサンブルおよび1号艇敗戦専用モデル）と条件付き着順モデルを維持。
+- 決まり手LightGBMを拡張。仮定した勝者の特徴に加え、全6艇の特徴、展示進入順、展示STの内外差、隣接艇との差、展示Fの別フラグ、展示タイム、風・波高等を使用。展示進入が完全でない場合は艇番順を使用し、欠損を明示する。
+- 実際の勝者・決まり手・着順を学習ラベルとして使用。過去の同一勝者、競艇場、展示隊形（内外ST差・進入変化）の条件付き着順頻度から平滑化した尤度比を算出し、v7の着順分布を補正。少数例の過大反応を避ける階層平滑化と比率上限を使用。決まり手ごとの着順分布を混合し、全120通りの確率を再計算。
+- P(a,b,c,m)=P(a)P(m|a)P(b,c|a,m)。720通りの同時確率が合計1、1着の周辺確率はv7と一致。決まり手の混合と着順補正は近似モデルであり720クラスの直接分類ではない。
+- 画面で展示進入、展示ST差、決まり手の推定確率、仮定した決まり手での全6艇の着順別確率を表示。1マークの実測位置、航跡、速度は取得していないため、決まり手に基づく展開推定のみ。決まり手の抜き・恵まれは1マークだけで決まるものではない。本番STや実際の結果を予測対象レースの入力に使わない。
+- v4〜v8を同じ直近30取得日で比較。v7/v8の全体決まり手的中率、決まり手対数損失、勝者条件付き決まり手対数損失、着順・決まり手同時対数損失を追加。v6/v7/v8の条件付き着順の診断値も維持。直前30取得日を別学習で独立検証（100日以上取得時）。
+- 過去データの通信エラーは最大3回試行（403/404は再試行しない）、キャッシュは完了済みのデータのみ、書き込みは一時ファイル経由。以前のキャッシュを再利用。欠損日がなくなる保証はない。
+- 730日は取得上限（検証期間を含む）。過去最終版の展示情報は実際の締切前の状態と異なる場合がある。回収率は最上位3連単1点各100円の仮想検証。オッズ、実測潮位・潮流は未反映。モーター交換は暫定推定。
+- GitHub Actionsでは学習前にv8のソースと画面を確認し、公開前に生成データと比較指標を検証。20分間隔の設定は継承。実行時間増加による遅延・混雑・実行制限の可能性があり、学習と直前取得の分離は未実装。
 
-## テストとデータ
+## テスト・データ
 
-非公式 Boatrace Open API: https://boatraceopenapi.github.io/ 。公式: https://www.boatrace.jp/ 。Python 3.12推奨。`python -m pip install -r requirements.txt`、`python -m unittest discover -s tests`、`python build.py --days 730`。
-単体テスト29項目、人工データ360レースによるデータ生成（2検証期間、再現、開催カード）、JS構文、ZIP整合性を確認。実データ学習精度・GitHub実行時間・Safari実機は未確認。人工データの精度は実データの精度を意味しない。
+非公式 Boatrace Open API: https://boatraceopenapi.github.io/ 。公式: https://www.boatrace.jp/ 。Python 3.12推奨。
+`python -m pip install -r requirements.txt`、`python -m unittest discover -s tests`、`python build.py --days 730`。
+単体テスト33項目、人工データ360レースを用いた学習・独立検証・再現・開催カード生成、JS構文を確認。実データの精度、GitHub実行時間、Safari実機は未確認。

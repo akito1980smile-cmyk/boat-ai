@@ -1,5 +1,5 @@
 """Unofficial Boatrace Open API v1 adapter; only preview fields enter prediction."""
-import json, datetime as dt, math, pathlib, urllib.request, urllib.error
+import json, datetime as dt, math, pathlib, time, urllib.request, urllib.error
 from zoneinfo import ZoneInfo
 CACHE=pathlib.Path(__file__).parent/'cache'/'api-v5'
 def number(x,lo,hi):
@@ -37,14 +37,23 @@ def parse(payload,day):
 
 def fetch(day):
     today=dt.datetime.now(ZoneInfo('Asia/Tokyo')).date(); path=CACHE/f'{day}.json'
-    if day<today and path.exists(): return json.loads(path.read_text())
+    if day<today and path.exists():
+        try:
+            cached=json.loads(path.read_text(encoding='utf-8'))
+            if isinstance(cached,list) and cached and all(r.get('finished') or r.get('invalid') for r in cached):return cached
+        except (OSError,ValueError,TypeError,AttributeError):pass
     root='api' if day.year>=today.year-1 else 'api-archive'
     url=f'https://boatraceopenapi.github.io/{root}/v1/{day.year}/{day:%Y%m%d}.json'
-    try:
-        with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'BoatAI-Research/5.0'}),timeout=15) as f: raw=json.load(f)
-        rows=parse(raw,day)
-        if rows and day<today and all(r['finished'] or r['invalid'] for r in rows):
-            CACHE.mkdir(parents=True,exist_ok=True); path.write_text(json.dumps(rows,ensure_ascii=False),encoding='utf-8')
-        return rows
-    except (OSError,ValueError,KeyError,TypeError,AttributeError) as e:
-        print(f'WARN {day}: {e}',flush=True); return []
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'BoatAI-Research/8.0'}),timeout=15) as f: raw=json.load(f)
+            rows=parse(raw,day)
+            if rows and day<today and all(r['finished'] or r['invalid'] for r in rows):
+                CACHE.mkdir(parents=True,exist_ok=True)
+                tmp=path.with_suffix('.tmp');tmp.write_text(json.dumps(rows,ensure_ascii=False),encoding='utf-8');tmp.replace(path)
+            return rows
+        except (OSError,ValueError,KeyError,TypeError,AttributeError) as e:
+            print(f'WARN {day} attempt {attempt+1}: {e}',flush=True)
+            if isinstance(e,urllib.error.HTTPError) and e.code in (403,404):break
+            if attempt<2:time.sleep(2**attempt)
+    return []

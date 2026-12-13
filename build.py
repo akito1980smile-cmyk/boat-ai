@@ -137,6 +137,7 @@ def main():
     from ml import WinnerML, training_matrix, calibration
     from v6 import RankAI, matrix
     from v7 import ConditionalAI, conditional_metrics
+    from v8 import ScenarioAI, scenario_metrics
     ap=argparse.ArgumentParser(); ap.add_argument('--days',type=int,default=730); args=ap.parse_args()
     if not 14<=args.days<=730: ap.error('days must be 14–730')
     today=dt.datetime.now(ZoneInfo('Asia/Tokyo')).date(); SITE.mkdir(exist_ok=True)
@@ -169,12 +170,14 @@ def main():
             metrics['windows'].append(dict(days=window,actual_from=ordered[start]['date'],train_n=len(ordered)-start,**{k:stats[k] for k in ('n','winner','triple','top3','logloss','roi')}))
         baseline_metrics=metrics
         del X,y,state,ml
-        X,state,ordered=matrix(train); base_rank=RankAI(X,state,ordered); rank=ConditionalAI(X,state,ordered,base_rank); del X
+        X,state,ordered=matrix(train); base_rank=RankAI(X,state,ordered); conditional=ConditionalAI(X,state,ordered,base_rank); rank=ScenarioAI(X,state,ordered,conditional); del X
         base_forecasts=base_rank.forecasts(test); v6_metrics=evaluate(validation_model,test,forecasts=base_forecasts)
-        forecasts=rank.forecasts(test,base_forecasts); probs=[f[0] for f in forecasts]
+        v7_forecasts=conditional.forecasts(test,base_forecasts); v7_metrics=evaluate(validation_model,test,forecasts=v7_forecasts)
+        forecasts=rank.forecasts(test,v7_forecasts); probs=[f[0] for f in forecasts]
         metrics=evaluate(validation_model,test,forecasts=forecasts)
-        metrics['model_compare']=baseline_metrics['model_compare']+[dict(label='v6 着順別アンサンブル',**{k:v6_metrics[k] for k in ('n','winner','triple','top3','logloss','roi')}),dict(label='v7 条件付き着順',**{k:metrics[k] for k in ('n','winner','triple','top3','logloss','roi')})]
-        metrics['conditional_compare']=[dict(label='v6',**conditional_metrics(test,base_forecasts)),dict(label='v7',**conditional_metrics(test,forecasts))]; del base_forecasts
+        metrics['model_compare']=baseline_metrics['model_compare']+[dict(label='v6 着順別アンサンブル',**{k:v6_metrics[k] for k in ('n','winner','triple','top3','logloss','roi')}),dict(label='v7 条件付き着順',**{k:v7_metrics[k] for k in ('n','winner','triple','top3','logloss','roi')}),dict(label='v8 展開・決まり手連動',**{k:metrics[k] for k in ('n','winner','triple','top3','logloss','roi')})]
+        metrics['conditional_compare']=[dict(label='v6',**conditional_metrics(test,base_forecasts)),dict(label='v7',**conditional_metrics(test,v7_forecasts)),dict(label='v8',**conditional_metrics(test,forecasts))]
+        metrics['scenario_compare']=[dict(label='v7',**scenario_metrics(test,v7_forecasts)),dict(label='v8',**scenario_metrics(test,forecasts))]; del base_forecasts,v7_forecasts
         metrics['windows']=baseline_metrics['windows']; metrics['calibration']=calibration(probs,test)
         def rank_metrics(rs,fs):
             out=[]
@@ -192,7 +195,7 @@ def main():
         if len(days)>=100:
             earlier=days[-60]; older=[r for r in train if r['date']<earlier]; check=[r for r in train if r['date']>=earlier]
             if len(older)>=100 and len(check)>=30:
-                xx,hh,oo=matrix(older); other=ConditionalAI(xx,hh,oo); del xx
+                xx,hh,oo=matrix(older); other=ScenarioAI(xx,hh,oo); del xx
                 scores=evaluate(validation_model,check,forecasts=other.forecasts(check))
                 metrics['periods'].insert(0,dict(start=earlier,end=check[-1]['date'],**{k:scores[k] for k in ('n','winner','triple','top3','logloss','roi')}));del other,hh,oo
     replay=[]
@@ -216,7 +219,7 @@ def main():
     model=Model().fit(history) if ready else None
     production=None
     if ready:
-        X,state,ordered=matrix(history); production=ConditionalAI(X,state,ordered); del X
+        X,state,ordered=matrix(history); production=ScenarioAI(X,state,ordered); del X
     cards=[]
     for day in (today,today+dt.timedelta(days=1)):
         batch=fetch(day); live_probs=production.forecasts(batch) if production else [None]*len(batch)
@@ -230,7 +233,7 @@ def main():
                     n,total=model.st_history.get(b['id'],(0,0)); b['past_st']=total/n if n else None; b['past_st_n']=n
             for k in ('order','tech','actual_st','actual_course','payout'): r.pop(k,None)
             cards.append(r)
-    payload={'version':7,'model':'LightGBM 条件付き着順・6艇相互関係','status':'ready' if ready else 'insufficient','updated':dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'),'history_n':len(history),'train_n':len(train),'from':days[0] if days else None,'to':days[-1] if days else None,'test_from':split,'missing':missing,'requested_days':args.days,'metrics':metrics,'cards':cards,'replay':replay,'stats_n':sum(all(all(b.get(k) is not None for k in ('national','local','motor2','motor3')) for b in r['boats']) for r in history),'preview_n':sum(complete(r) for r in history),'tech_n':sum(r.get('tech') in range(1,7) for r in history)}
+    payload={'version':8,'model':'LightGBM スタート隊形・決まり手連動','status':'ready' if ready else 'insufficient','updated':dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'),'history_n':len(history),'train_n':len(train),'from':days[0] if days else None,'to':days[-1] if days else None,'test_from':split,'missing':missing,'requested_days':args.days,'metrics':metrics,'cards':cards,'replay':replay,'stats_n':sum(all(all(b.get(k) is not None for k in ('national','local','motor2','motor3')) for b in r['boats']) for r in history),'preview_n':sum(complete(r) for r in history),'tech_n':sum(r.get('tech') in range(1,7) for r in history)}
     if not ready: raise RuntimeError('学習・検証データ不足。既存公開版を保持します。')
     tmp=SITE/'data.tmp'; tmp.write_text(json.dumps(payload,ensure_ascii=False,separators=(',',':'),allow_nan=False),encoding='utf-8'); tmp.replace(SITE/'data.json')
     print('Historical races:',len(history),'schedule:',len(cards),'model ready:',ready,flush=True)
