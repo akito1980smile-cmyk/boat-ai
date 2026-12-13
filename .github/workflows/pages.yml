@@ -27,6 +27,22 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Verify v7 source files
+        run: |
+          python - <<'PYCODE'
+          from pathlib import Path
+          checks = {'site/index.html': 'BOAT AI / V7',
+                    'site/app.js': 'v7 条件付きLightGBM'}
+          errors = []
+          for path, marker in checks.items():
+              p = Path(path)
+              if not p.is_file() or marker not in p.read_text(encoding='utf-8'):
+                  errors.append(f'{path}: expected {marker!r}; upload v7 file')
+              else:
+                  print(f'OK: {path}')
+          if errors:
+              raise SystemExit('\n'.join(errors))
+          PYCODE
       - run: python -m pip install -r requirements.txt
       - name: Cache date (JST)
         id: cachedate
@@ -45,7 +61,28 @@ jobs:
           DAYS: ${{ inputs.days || '730' }}
       - name: Verify v7 publication
         run: |
-          python -c "import json,pathlib; p=json.loads(pathlib.Path('site/data.json').read_text()); assert p['version']==7 and p['status']=='ready' and len(p['metrics']['conditional_compare'])==2; assert 'BOAT AI / V7' in pathlib.Path('site/index.html').read_text(); assert 'v7 条件付きLightGBM' in pathlib.Path('site/app.js').read_text()"
+          python - <<'PYCODE'
+          import json
+          from pathlib import Path
+          p = json.loads(Path('site/data.json').read_text(encoding='utf-8'))
+          metrics = p.get('metrics') or {}
+          compare = metrics.get('conditional_compare')
+          print(f"version={p.get('version')!r}, status={p.get('status')!r}")
+          print(f"conditional_compare count={len(compare) if isinstance(compare, list) else 'missing'}")
+          errors = []
+          if p.get('version') != 7:
+              errors.append('site/data.json: version is not 7; check build.py')
+          if p.get('status') != 'ready':
+              errors.append('site/data.json: status is not ready')
+          if not isinstance(compare, list) or len(compare) != 2:
+              errors.append('site/data.json: conditional_compare must contain 2 entries; check build.py and v7.py')
+          for path, marker in {'site/index.html': 'BOAT AI / V7', 'site/app.js': 'v7 条件付きLightGBM'}.items():
+              if marker not in Path(path).read_text(encoding='utf-8'):
+                  errors.append(f'{path}: v7 marker missing')
+          if errors:
+              raise SystemExit('\n'.join(errors))
+          print('OK: v7 publication checks passed')
+          PYCODE
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
