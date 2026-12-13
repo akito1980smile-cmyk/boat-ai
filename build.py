@@ -106,11 +106,11 @@ class Model:
         triples.sort(key=lambda x:-x['p'])
         return probs,triples
 
-def evaluate(model, races, probabilities=None):
+def evaluate(model, races, probabilities=None, forecasts=None):
     n=len(races); w=t=top3=eligible=paid=base=0; loss=0; by=collections.defaultdict(lambda:[0,0,0])
     groups=collections.defaultdict(lambda:[0,0,0]); upsets=upset_w=upset_rank=0; brier=upset_sum=0.0
     for idx,r in enumerate(races):
-        p, combos=model.predict(r) if probabilities is None else model.combinations(r,probabilities[idx]); pred=max(range(6),key=lambda i:p[i])+1
+        p, combos=forecasts[idx][:2] if forecasts is not None else (model.predict(r) if probabilities is None else model.combinations(r,probabilities[idx])); pred=max(range(6),key=lambda i:p[i])+1
         base+=int(r['order'][0]==1)
         hit=pred==r['order'][0]; exact=combos[0]['order']==r['order']; w+=hit; t+=exact
         top3+=any(c['order']==r['order'] for c in combos[:3]); loss-=math.log(max(1e-12,p[r['order'][0]-1])); a=by[r['venue']]; a[0]+=1;a[1]+=hit;a[2]+=exact
@@ -135,6 +135,7 @@ def evaluate(model, races, probabilities=None):
 def main():
     from source import fetch
     from ml import WinnerML, training_matrix, calibration
+    from v6 import RankAI, matrix
     ap=argparse.ArgumentParser(); ap.add_argument('--days',type=int,default=730); args=ap.parse_args()
     if not 14<=args.days<=730: ap.error('days must be 14–730')
     today=dt.datetime.now(ZoneInfo('Asia/Tokyo')).date(); SITE.mkdir(exist_ok=True)
@@ -165,42 +166,68 @@ def main():
             else:
                 wm=WinnerML(X[start*6:],y[start*6:],state); wp=wm.probabilities(test); stats=evaluate(validation_model,test,wp)
             metrics['windows'].append(dict(days=window,actual_from=ordered[start]['date'],train_n=len(ordered)-start,**{k:stats[k] for k in ('n','winner','triple','top3','logloss','roi')}))
+        baseline_metrics=metrics
+        del X,y,state,ml
+        X,state,ordered=matrix(train); rank=RankAI(X,state,ordered); del X
+        forecasts=rank.forecasts(test); probs=[f[0] for f in forecasts]
+        metrics=evaluate(validation_model,test,forecasts=forecasts)
+        metrics['model_compare']=baseline_metrics['model_compare']+[dict(label='v6 着順別アンサンブル',**{k:metrics[k] for k in ('n','winner','triple','top3','logloss','roi')})]
+        metrics['windows']=baseline_metrics['windows']; metrics['calibration']=calibration(probs,test)
+        def rank_metrics(rs,fs):
+            out=[]
+            for pos in (1,2):
+                hit=0; loss=0
+                for r,f in zip(rs,fs):
+                    marg=[sum(c['p'] for c in f[1] if c['order'][pos]==n) for n in range(1,7)]
+                    hit+=int(np.argmax(marg)+1==r['order'][pos]);loss-=math.log(max(1e-12,marg[r['order'][pos]-1]))
+                out.append({'rank':pos+1,'n':len(rs),'accuracy':hit/len(rs),'loss':loss/len(rs)})
+            return out
+        import numpy as np
+        metrics['rank_metrics']=rank_metrics(test,forecasts)
+        metrics['periods']=[dict(start=split,end=test[-1]['date'],**{k:metrics[k] for k in ('n','winner','triple','top3','logloss','roi')})]
+        # Earlier independent fixed holdout, trained only on preceding days.
+        if len(days)>=100:
+            earlier=days[-60]; older=[r for r in train if r['date']<earlier]; check=[r for r in train if r['date']>=earlier]
+            if len(older)>=100 and len(check)>=30:
+                xx,hh,oo=matrix(older); other=RankAI(xx,hh,oo); del xx
+                scores=evaluate(validation_model,check,forecasts=other.forecasts(check))
+                metrics['periods'].insert(0,dict(start=earlier,end=check[-1]['date'],**{k:scores[k] for k in ('n','winner','triple','top3','logloss','roi')}));del other,hh,oo
     replay=[]
     def complete(r): return all(b.get('ex') is not None and b.get('st') is not None for b in r['boats']) and wind_group(r) is not None
     if ready:
         m=validation_model; subset=[r for r in test if complete(r)]
         stripped=lambda r:dict(r,wind=None,speed=None,wave=None,air=None,water=None,boats=[dict(b,ex=None,st=None,course=None) for b in r['boats']])
-        a=evaluate(m,subset,ml.probabilities(subset)); masked=[stripped(r) for r in subset]; b=evaluate(m,masked,ml.probabilities(masked)); techniques=[r for r in test if r.get('tech') in range(1,7)]
-        metrics['preview']={'n':len(subset),'with':a['logloss'],'without':b['logloss'],'winner_with':a['winner'],'winner_without':b['winner'],'tech_n':len(techniques),'tech_acc':sum(max(range(6),key=lambda i:m.technique(r,r['boats'][r['order'][0]-1])[i])+1==r['tech'] for r in techniques)/len(techniques) if techniques else None}
+        a=evaluate(m,subset,forecasts=rank.forecasts(subset)); masked=[stripped(r) for r in subset]; b=evaluate(m,masked,forecasts=rank.forecasts(masked)); techniques=[(r,f) for r,f in zip(test,forecasts) if r.get('tech') in range(1,7)]
+        metrics['preview']={'n':len(subset),'with':a['logloss'],'without':b['logloss'],'winner_with':a['winner'],'winner_without':b['winner'],'tech_n':len(techniques),'tech_acc':sum(max(range(6),key=lambda i:f[2][r['order'][0]-1][i])+1==r['tech'] for r,f in techniques)/len(techniques) if techniques else None}
         base_model=Model(use_stats=False).fit(train)
         base_metrics=evaluate(base_model,test)
         metrics['stats_compare']={'n':len(test),'with':v4['winner'],'without':base_metrics['winner'],'loss_with':v4['logloss'],'loss_without':base_metrics['logloss']}
         # Fixed holdout model, never fitted to replay outcomes. Last three available test dates.
         replay_days=set(sorted({r['date'] for r in test})[-3:])
-        for r,prob in zip(test,probs):
+        for r,forecast in zip(test,forecasts):
             if r['date'] not in replay_days: continue
-            p,triples=m.combinations(r,prob)
+            p,triples,methods=forecast
             record={k:v for k,v in r.items() if k not in ('order','tech','actual_st','actual_course','payout')}
-            record.update(replay=True,closed=False,prob=p,triples=triples,methods=[m.technique(r,b) for b in r['boats']] if sum(m.methods.get(('all',),[])) else None,actual_order=r['order'],actual_tech=r.get('tech'))
+            record.update(replay=True,closed=False,prob=p,triples=triples,methods=methods,actual_order=r['order'],actual_tech=r.get('tech'))
             replay.append(record)
     model=Model().fit(history) if ready else None
     production=None
     if ready:
-        X,y,state,_=training_matrix(history); production=WinnerML(X,y,state)
+        X,state,ordered=matrix(history); production=RankAI(X,state,ordered); del X
     cards=[]
     for day in (today,today+dt.timedelta(days=1)):
-        batch=fetch(day); live_probs=production.probabilities(batch) if production else [None]*len(batch)
+        batch=fetch(day); live_probs=production.forecasts(batch) if production else [None]*len(batch)
         for r,prob in zip(batch,live_probs):
             # Never publish a new forecast after the published deadline or for finished races.
             r['closed']=r['finished'] or r['invalid'] or r['closed_at']<=dt.datetime.now(ZoneInfo('Asia/Tokyo')).strftime('%Y-%m-%d %H:%M:%S')
             if model and not r['closed']:
-                p,triples=model.combinations(r,prob); r['prob']=p; r['triples']=triples
-                r['methods']=[model.technique(r,b) for b in r['boats']] if sum(model.methods.get(('all',),[])) else None
+                p,triples,methods=prob; r['prob']=p; r['triples']=triples
+                r['methods']=methods
                 for b in r['boats']:
                     n,total=model.st_history.get(b['id'],(0,0)); b['past_st']=total/n if n else None; b['past_st_n']=n
             for k in ('order','tech','actual_st','actual_course','payout'): r.pop(k,None)
             cards.append(r)
-    payload={'version':5,'model':'LightGBM + v4 順位近似','status':'ready' if ready else 'insufficient','updated':dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'),'history_n':len(history),'train_n':len(train),'from':days[0] if days else None,'to':days[-1] if days else None,'test_from':split,'missing':missing,'requested_days':args.days,'metrics':metrics,'cards':cards,'replay':replay,'stats_n':sum(all(all(b.get(k) is not None for k in ('national','local','motor2','motor3')) for b in r['boats']) for r in history),'preview_n':sum(complete(r) for r in history),'tech_n':sum(r.get('tech') in range(1,7) for r in history)}
+    payload={'version':6,'model':'LightGBM 着順別・複数期間アンサンブル','status':'ready' if ready else 'insufficient','updated':dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'),'history_n':len(history),'train_n':len(train),'from':days[0] if days else None,'to':days[-1] if days else None,'test_from':split,'missing':missing,'requested_days':args.days,'metrics':metrics,'cards':cards,'replay':replay,'stats_n':sum(all(all(b.get(k) is not None for k in ('national','local','motor2','motor3')) for b in r['boats']) for r in history),'preview_n':sum(complete(r) for r in history),'tech_n':sum(r.get('tech') in range(1,7) for r in history)}
     if not ready: raise RuntimeError('学習・検証データ不足。既存公開版を保持します。')
     tmp=SITE/'data.tmp'; tmp.write_text(json.dumps(payload,ensure_ascii=False,separators=(',',':'),allow_nan=False),encoding='utf-8'); tmp.replace(SITE/'data.json')
     print('Historical races:',len(history),'schedule:',len(cards),'model ready:',ready,flush=True)
