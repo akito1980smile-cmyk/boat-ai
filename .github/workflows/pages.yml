@@ -34,17 +34,18 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: cache
-          key: boat-data-v6-${{ steps.cachedate.outputs.day }}-${{ inputs.days || '730' }}
+          key: boat-data-v7-${{ steps.cachedate.outputs.day }}-${{ inputs.days || '730' }}
           restore-keys: |
+            boat-data-v7-
             boat-data-v6-
             boat-data-v5-
       - run: python -m unittest discover -s tests
       - run: python build.py --days "$DAYS"
         env:
           DAYS: ${{ inputs.days || '730' }}
-      - name: Verify v6 publication
+      - name: Verify v7 publication
         run: |
-          python -c "import json,pathlib; p=json.loads(pathlib.Path('site/data.json').read_text()); assert p['version']==6 and p['status']=='ready'; assert 'BOAT AI / V6' in pathlib.Path('site/index.html').read_text(); assert 'v6 着順別LightGBM' in pathlib.Path('site/app.js').read_text()"
+          python -c "import json,pathlib; p=json.loads(pathlib.Path('site/data.json').read_text()); assert p['version']==7 and p['status']=='ready' and len(p['metrics']['conditional_compare'])==2; assert 'BOAT AI / V7' in pathlib.Path('site/index.html').read_text(); assert 'v7 条件付きLightGBM' in pathlib.Path('site/app.js').read_text()"
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
