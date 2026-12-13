@@ -27,17 +27,19 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Verify v7 source files
+      - name: Verify v8 source files
         run: |
           python - <<'PYCODE'
           from pathlib import Path
-          checks = {'site/index.html': 'BOAT AI / V7',
-                    'site/app.js': 'v7 条件付きLightGBM'}
+          checks = {'site/index.html': 'BOAT AI / V8',
+                    'site/app.js': 'v8 展開連動LightGBM'}
           errors = []
+          for required in ('v8.py', 'tests/test_v8.py'):
+              if not Path(required).is_file(): errors.append(f'{required}: missing')
           for path, marker in checks.items():
               p = Path(path)
               if not p.is_file() or marker not in p.read_text(encoding='utf-8'):
-                  errors.append(f'{path}: expected {marker!r}; upload v7 file')
+                  errors.append(f'{path}: expected {marker!r}; upload v8 file')
               else:
                   print(f'OK: {path}')
           if errors:
@@ -50,8 +52,9 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: cache
-          key: boat-data-v7-${{ steps.cachedate.outputs.day }}-${{ inputs.days || '730' }}
+          key: boat-data-v8-${{ steps.cachedate.outputs.day }}-${{ inputs.days || '730' }}
           restore-keys: |
+            boat-data-v8-
             boat-data-v7-
             boat-data-v6-
             boat-data-v5-
@@ -59,7 +62,7 @@ jobs:
       - run: python build.py --days "$DAYS"
         env:
           DAYS: ${{ inputs.days || '730' }}
-      - name: Verify v7 publication
+      - name: Verify v8 publication
         run: |
           python - <<'PYCODE'
           import json
@@ -70,18 +73,20 @@ jobs:
           print(f"version={p.get('version')!r}, status={p.get('status')!r}")
           print(f"conditional_compare count={len(compare) if isinstance(compare, list) else 'missing'}")
           errors = []
-          if p.get('version') != 7:
-              errors.append('site/data.json: version is not 7; check build.py')
+          if p.get('version') != 8:
+              errors.append('site/data.json: version is not 8; check build.py')
           if p.get('status') != 'ready':
               errors.append('site/data.json: status is not ready')
-          if not isinstance(compare, list) or len(compare) != 2:
-              errors.append('site/data.json: conditional_compare must contain 2 entries; check build.py and v7.py')
-          for path, marker in {'site/index.html': 'BOAT AI / V7', 'site/app.js': 'v7 条件付きLightGBM'}.items():
+          if not isinstance(compare, list) or len(compare) != 3:
+              errors.append('site/data.json: conditional_compare must contain 3 entries; check build.py and v8.py')
+          for path, marker in {'site/index.html': 'BOAT AI / V8', 'site/app.js': 'v8 展開連動LightGBM'}.items():
               if marker not in Path(path).read_text(encoding='utf-8'):
-                  errors.append(f'{path}: v7 marker missing')
+                  errors.append(f'{path}: v8 marker missing')
+          if len(metrics.get('scenario_compare') or []) != 2:
+              errors.append('site/data.json: scenario_compare missing; check build.py and v8.py')
           if errors:
               raise SystemExit('\n'.join(errors))
-          print('OK: v7 publication checks passed')
+          print('OK: v8 publication checks passed')
           PYCODE
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
