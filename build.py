@@ -263,7 +263,7 @@ def main():
     if ready:
         X,state,ordered=matrix(history); production=ScenarioAI(X,state,ordered); del X
     if not ready: raise RuntimeError('学習・検証データ不足。既存公開版を保持します。')
-    payload={'version':9,'model':'LightGBM スタート隊形・決まり手連動 (v8モデル)','status':'ready','trained_at':dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'),'history_n':len(history),'train_n':len(train),'from':days[0],'to':days[-1],'test_from':split,'missing':missing,'history_reports':fetch_reports,'requested_days':args.days,'metrics':metrics,'replay':replay,'stats_n':sum(all(all(b.get(k) is not None for k in ('national','local','motor2','motor3')) for b in r['boats']) for r in history),'preview_n':sum(complete(r) for r in history),'tech_n':sum(r.get('tech') in range(1,7) for r in history)}
+    payload={'version':10,'model':'LightGBM スタート隊形・決まり手連動 (v8モデル)','status':'ready','trained_at':dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'),'history_n':len(history),'train_n':len(train),'from':days[0],'to':days[-1],'test_from':split,'missing':missing,'history_reports':fetch_reports,'requested_days':args.days,'metrics':metrics,'replay':replay,'stats_n':sum(all(all(b.get(k) is not None for k in ('national','local','motor2','motor3')) for b in r['boats']) for r in history),'preview_n':sum(complete(r) for r in history),'tech_n':sum(r.get('tech') in range(1,7) for r in history)}
     if args.reuse_model:
         model_store.save(model_path,today,args.days,production,dict(model.st_history),payload)
         (model_path.parent/'trained.flag').write_text('trained',encoding='utf-8')
