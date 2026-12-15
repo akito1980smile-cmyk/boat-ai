@@ -1,4 +1,4 @@
-name: 競艇AI データ更新・公開 v11
+name: 競艇AI データ更新・公開 v12
 on:
   push:
     branches: [main]
@@ -35,16 +35,16 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
-      - name: Verify v11 source files
+      - name: Verify v12 source files
         run: |
           python - <<'PY'
           from pathlib import Path
-          checks={'site/index.html':'BOAT AI / V11','site/app.js':'v11 高速更新LightGBM','site/sw.js':'boat-ai-shell-v11','build.py':"'version':11"}
+          checks={'site/index.html':'BOAT AI / V12','site/app.js':'v12 高速更新LightGBM','site/sw.js':'boat-ai-shell-v12','build.py':"'version':12"}
           for name,marker in checks.items():
-              if not Path(name).is_file() or marker not in Path(name).read_text(encoding='utf-8'):raise SystemExit(f'{name}: v11 marker missing')
-          for name in ('model_store.py','tests/test_v9.py','source.py','grade.py'):
+              if not Path(name).is_file() or marker not in Path(name).read_text(encoding='utf-8'):raise SystemExit(f'{name}: v12 marker missing')
+          for name in ('model_store.py','tests/test_v9.py','source.py','grade.py','stage.py'):
               if not Path(name).is_file():raise SystemExit(f'{name}: missing')
-          print('OK v11 source files')
+          print('OK v12 source files')
           PY
       - run: python -m pip install -r requirements.txt
       - name: Cache date (JST)
@@ -55,9 +55,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: model-cache/daily.json.gz
-          key: boat-model-v11-${{ hashFiles('*.py', 'requirements.txt') }}-${{ steps.date.outputs.day }}-${{ env.DAYS }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: boat-model-v12-${{ hashFiles('*.py', 'requirements.txt') }}-${{ steps.date.outputs.day }}-${{ env.DAYS }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            boat-model-v11-${{ hashFiles('*.py', 'requirements.txt') }}-${{ steps.date.outputs.day }}-${{ env.DAYS }}-
+            boat-model-v12-${{ hashFiles('*.py', 'requirements.txt') }}-${{ steps.date.outputs.day }}-${{ env.DAYS }}-
       - name: Check restored model
         id: check
         run: |
@@ -73,9 +73,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: cache
-          key: boat-data-v11-${{ steps.date.outputs.day }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: boat-data-v12-${{ steps.date.outputs.day }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            boat-data-v11-
+            boat-data-v12-
       - name: Unit tests (training only)
         if: steps.check.outputs.train == 'true'
         run: python -m unittest discover -s tests
@@ -89,32 +89,32 @@ jobs:
             python build.py --days "$DAYS" --reuse-model
           fi
           if [ -f model-cache/trained.flag ]; then echo 'trained=true' >> "$GITHUB_OUTPUT"; fi
-      - name: Verify v11 publication
+      - name: Verify v12 publication
         run: |
           python - <<'PY'
           import json
           from pathlib import Path
           p=json.loads(Path('site/data.json').read_text(encoding='utf-8'))
-          assert p['version']==11 and p['status']=='ready' and p['trained_at'] and p['updated']
+          assert p['version']==12 and p['status']=='ready' and p['trained_at'] and p['updated']
           assert p['update_mode'] in ('trained','reused') and len(p['live_reports'])==2
           assert len(p['metrics']['conditional_compare'])==3 and len(p['metrics']['scenario_compare'])==2
-          assert len(p['metrics']['grades'])==7
+          assert len(p['metrics']['grades'])==7 and len(p['metrics']['stage_analysis'])==7 and len(p['metrics']['v12_compare'])==2
           assert p['live_reports'][0]['state']!='error'
-          assert 'BOAT AI / V11' in Path('site/index.html').read_text(encoding='utf-8')
-          print('OK v11 publication:',p['update_mode'],p['history_n'],len(p['cards']))
+          assert 'BOAT AI / V12' in Path('site/index.html').read_text(encoding='utf-8')
+          print('OK v12 publication:',p['update_mode'],p['history_n'],len(p['cards']))
           PY
       - name: Save daily model
         if: ${{ !cancelled() && hashFiles('model-cache/daily.json.gz') != '' && hashFiles('model-cache/trained.flag') != '' }}
         uses: actions/cache/save@v4
         with:
           path: model-cache/daily.json.gz
-          key: boat-model-v11-${{ hashFiles('*.py', 'requirements.txt') }}-${{ steps.date.outputs.day }}-${{ env.DAYS }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: boat-model-v12-${{ hashFiles('*.py', 'requirements.txt') }}-${{ steps.date.outputs.day }}-${{ env.DAYS }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Save historical data
         if: ${{ !cancelled() && hashFiles('model-cache/trained.flag') != '' && hashFiles('cache/**') != '' }}
         uses: actions/cache/save@v4
         with:
           path: cache
-          key: boat-data-v11-${{ steps.date.outputs.day }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: boat-data-v12-${{ steps.date.outputs.day }}-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
