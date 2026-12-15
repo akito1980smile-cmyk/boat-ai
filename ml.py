@@ -3,6 +3,7 @@ from collections import defaultdict, deque
 from datetime import date
 from itertools import groupby
 import math
+from grade import features as grade_features
 import numpy as np
 from lightgbm import LGBMClassifier
 
@@ -21,6 +22,7 @@ class History:
         f.extend(val(r.get(k)) for k in ('wind','speed','wave','air','water'))
         for k in [('racer',b['id']),('course',b['id'],course),('venue',r['venue'],course),('entry',b['id'],n)]:
             count,w,ns,s,ss=self.c.get(k,[0,0,0,0.,0.]); f.extend([count,(w+2)/(count+12),s/ns if ns else np.nan,math.sqrt(max(0,ss/ns-(s/ns)**2)) if ns>1 else np.nan])
+        f.extend(grade_features(r))
         hist=self.motor.get((r['venue'],motor),()) if motor is not None else ()
         recent=[x for x in hist if 0<(day-x[0]).days<=30]
         f.extend([len(recent),(sum(x[1] for x in recent)+1)/(len(recent)+6),sum(x[2] for x in recent)/len(recent) if recent else np.nan]); return f

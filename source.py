@@ -1,7 +1,7 @@
 """Unofficial Boatrace Open API v1 adapter; only preview fields enter prediction."""
 import json, datetime as dt, math, pathlib, time, urllib.request, urllib.error
 from zoneinfo import ZoneInfo
-CACHE=pathlib.Path(__file__).parent/'cache'/'api-v5'
+CACHE=pathlib.Path(__file__).parent/'cache'/'api-v11'
 def number(x,lo,hi):
     return x if type(x) in (float,int) and math.isfinite(x) and lo<=x<=hi else None
 def integer(x,lo,hi):
@@ -19,7 +19,7 @@ def parse(payload,day):
                 if not rid: break
                 boats.append({'n':n,'id':rid,'name':b.get('name') or '', 'avg_st':number(b.get('average_start_timing'),0,.99), 'ex':number(p.get('exhibition_time'),5,10), 'st':number(p.get('start_timing'),-.99,.99), 'course':integer(p.get('course_number'),1,6), 'national':number(b.get('national_win_rate'),0,10), 'local':number(b.get('local_win_rate'),0,10), 'motor2':number(b.get('motor_top_2_percent'),0,100), 'motor3':number(b.get('motor_top_3_percent'),0,100), 'motor':integer(b.get('motor_number'),1,999), 'national2':number(b.get('national_top_2_percent'),0,100), 'national3':number(b.get('national_top_3_percent'),0,100), 'local2':number(b.get('local_top_2_percent'),0,100), 'local3':number(b.get('local_top_3_percent'),0,100), 'boat2':number(b.get('boat_top_2_percent'),0,100), 'rank':integer(b.get('rank_number'),1,10), 'flying':integer(b.get('flying_count'),0,20)})
             if len(boats)!=6: continue
-            row={'venue':v,'race':rn,'date':str(day),'name':r.get('title') or '', 'closed_at':r['closed_at'],'boats':boats,'wind':integer(pre.get('wind_direction_number'),1,17),'speed':number(pre.get('wind_speed'),0,50), 'wave':number(pre.get('wave_height'),0,100), 'air':number(pre.get('air_temperature'),-20,60), 'water':number(pre.get('water_temperature'),-10,60)}
+            row={'grade':integer(r.get('grade_number'),1,6),'venue':v,'race':rn,'date':str(day),'name':r.get('title') or '', 'closed_at':r['closed_at'],'boats':boats,'wind':integer(pre.get('wind_direction_number'),1,17),'speed':number(pre.get('wind_speed'),0,50), 'wave':number(pre.get('wave_height'),0,100), 'air':number(pre.get('air_temperature'),-20,60), 'water':number(pre.get('water_temperature'),-10,60)}
             ranks=[(rr.get(str(n)) or {}).get('place_number') for n in range(1,7)]
             row['finished']=any(type(x) is int and 1<=x<=6 for x in ranks)
             row['invalid']=bool(res.get('refunds')) or '同着' in (res.get('remarks') or '') or any(x in (14,15,16) for x in ranks)
