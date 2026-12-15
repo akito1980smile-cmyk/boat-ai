@@ -1,4 +1,5 @@
 """Build a mobile static race analysis app from official daily archives."""
+import frame_stats
 from grade import report as grade_report
 from stage import report as stage_report
 import original
@@ -245,6 +246,7 @@ def main():
         high_model=manshu.fit(train); high_probs=manshu.predict(high_model,test)
         metrics['manshu']=manshu.report(high_model,train,test,high_probs,forecasts)
         metrics['grades']=grade_report(test,forecasts)
+        metrics['venue_frames']=frame_stats.report(history)
         metrics['stage_analysis']=stage_report(test,forecasts)
         metrics['original_analysis']=original.report(test)
         metrics['original_train_n']=sum(original.has_original(r) for r in train)
@@ -295,7 +297,7 @@ def main():
         X,state,ordered=matrix(history); production=ScenarioAI(X,state,ordered); del X
         production.manshu=manshu.fit(history)
     if not ready: raise RuntimeError('学習・検証データ不足。既存公開版を保持します。')
-    payload={'version':14,'model':'LightGBM グレード・展示・万舟発生分析','status':'ready','trained_at':dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'),'history_n':len(history),'train_n':len(train),'from':days[0],'to':days[-1],'test_from':split,'missing':missing,'history_reports':fetch_reports,'requested_days':args.days,'metrics':metrics,'replay':replay,'stats_n':sum(all(all(b.get(k) is not None for k in ('national','local','motor2','motor3')) for b in r['boats']) for r in history),'original_history_n':sum(original.has_original(r) for r in history),'preview_n':sum(complete(r) for r in history),'tech_n':sum(r.get('tech') in range(1,7) for r in history)}
+    payload={'version':15,'model':'LightGBM グレード・展示・万舟発生分析','status':'ready','trained_at':dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'),'history_n':len(history),'train_n':len(train),'from':days[0],'to':days[-1],'test_from':split,'missing':missing,'history_reports':fetch_reports,'requested_days':args.days,'metrics':metrics,'replay':replay,'stats_n':sum(all(all(b.get(k) is not None for k in ('national','local','motor2','motor3')) for b in r['boats']) for r in history),'original_history_n':sum(original.has_original(r) for r in history),'preview_n':sum(complete(r) for r in history),'tech_n':sum(r.get('tech') in range(1,7) for r in history)}
     if args.reuse_model:
         model_store.save(model_path,today,args.days,production,dict(model.st_history),payload)
         (model_path.parent/'trained.flag').write_text('trained',encoding='utf-8')

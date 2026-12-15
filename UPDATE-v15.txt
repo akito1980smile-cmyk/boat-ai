@@ -1,0 +1,3 @@
+v15 競艇場別・枠番別勝率
+v14から更新する場合: ルートの frame_stats.py, build.py, model_store.py, app.js, index.html, sw.js を更新。site の app.js, index.html, sw.js を更新。tests の test_frame_stats.py, test_v9.py, test_manshu.py を更新。最後に .github/workflows/pages.yml を更新。
+学習・検証タブに全国24場の枠番別勝率と本番進入コース別の1着率・2連対率・3連対率を追加。取得済みの正常6艇レースを全期間集計。AI入力特徴量には追加しない。実データ再学習と公開確認は未実施。

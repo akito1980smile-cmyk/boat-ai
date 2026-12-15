@@ -54,7 +54,7 @@ def load(path,day,days):
     with gzip.open(path,'rt',encoding='utf-8') as f:d=json.load(f)
     if d['schema']!=1 or d['signature']!=signature() or d['day']!=str(day) or d['days']!=days:raise ValueError('cache date, code or days mismatch')
     p=d['payload']
-    if p['version']!=14 or p['status']!='ready' or not p['metrics']:raise ValueError('cache metadata invalid')
+    if p['version']!=15 or p['status']!='ready' or not p['metrics']:raise ValueError('cache metadata invalid')
     model=decode(d['model'])
     if not isinstance(model,ScenarioAI):raise ValueError('wrong model type')
     return model,decode(d['st']),p
