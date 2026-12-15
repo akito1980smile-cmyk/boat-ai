@@ -108,13 +108,13 @@ jobs:
           print('OK v10 publication:',p['update_mode'],p['history_n'],len(p['cards']))
           PY
       - name: Save daily model
-        if: steps.update.outputs.trained == 'true'
+        if: ${{ !cancelled() && hashFiles('model-cache/daily.json.gz') != '' && hashFiles('model-cache/trained.flag') != '' }}
         uses: actions/cache/save@v4
         with:
           path: model-cache/daily.json.gz
           key: boat-model-v10-${{ hashFiles('*.py', 'requirements.txt') }}-${{ steps.date.outputs.day }}-${{ env.DAYS }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Save historical data
-        if: steps.update.outputs.trained == 'true'
+        if: ${{ !cancelled() && hashFiles('model-cache/trained.flag') != '' && hashFiles('cache/**') != '' }}
         uses: actions/cache/save@v4
         with:
           path: cache
