@@ -2,6 +2,7 @@
 from grade import report as grade_report
 from stage import report as stage_report
 import original
+import manshu
 import argparse, collections, datetime as dt, itertools, json, math, pathlib, re, time
 from zoneinfo import ZoneInfo
 from concurrent.futures import ThreadPoolExecutor
@@ -145,6 +146,8 @@ def publish_live(today,production,st_history,payload,fetcher,strict=False,mode='
         cutoff=dt.datetime.now(ZoneInfo('Asia/Tokyo')).strftime('%Y-%m-%d %H:%M:%S')
         active=[r for r in batch if not(r['finished'] or r['invalid'] or r['closed_at']<=cutoff)]
         live_probs=iter(production.forecasts(active))
+        high_probs=iter(manshu.predict(getattr(production,"manshu",None),active))
+        odds=manshu.load_odds(day,batch)
         for r in batch:
             r['closed']=r['finished'] or r['invalid'] or r['closed_at']<=cutoff
             prob=None if r['closed'] else next(live_probs)
@@ -152,7 +155,9 @@ def publish_live(today,production,st_history,payload,fetcher,strict=False,mode='
             r['preview_counts']['weather']=int(r.get('wind') is not None and r.get('speed') is not None)
             r['fetched_at']=report.get('fetched_at')
             if not r['closed']:
-                p,triples,methods=prob;r.update(prob=p,triples=triples,methods=methods)
+                p,triples,methods=prob;r.update(prob=p,triples=triples,methods=methods,manshu_prob=next(high_probs))
+                snapshot=odds.get((r["venue"],r["race"]))
+                if snapshot:r["manshu_odds"]=snapshot
                 for b in r['boats']:
                     n,total=st_history.get(b['id'],(0,0)); b['past_st']=total/n if n else None; b['past_st_n']=n
             for k in ('order','tech','actual_st','actual_course','payout'):r.pop(k,None)
@@ -237,6 +242,8 @@ def main():
             return out
         import numpy as np
         metrics['rank_metrics']=rank_metrics(test,forecasts)
+        high_model=manshu.fit(train); high_probs=manshu.predict(high_model,test)
+        metrics['manshu']=manshu.report(high_model,train,test,high_probs,forecasts)
         metrics['grades']=grade_report(test,forecasts)
         metrics['stage_analysis']=stage_report(test,forecasts)
         metrics['original_analysis']=original.report(test)
@@ -276,18 +283,19 @@ def main():
         metrics['stats_compare']={'n':len(test),'with':v4['winner'],'without':base_metrics['winner'],'loss_with':v4['logloss'],'loss_without':base_metrics['logloss']}
         # Fixed holdout model, never fitted to replay outcomes. Last three available test dates.
         replay_days=set(sorted({r['date'] for r in test})[-3:])
-        for r,forecast in zip(test,forecasts):
+        for r,forecast,high_p in zip(test,forecasts,high_probs):
             if r['date'] not in replay_days: continue
             p,triples,methods=forecast
             record={k:v for k,v in r.items() if k not in ('order','tech','actual_st','actual_course','payout')}
-            record.update(replay=True,closed=False,prob=p,triples=triples,methods=methods,actual_order=r['order'],actual_tech=r.get('tech'))
+            record.update(replay=True,closed=False,prob=p,triples=triples,methods=methods,actual_order=r['order'],actual_tech=r.get('tech'),manshu_prob=high_p)
             replay.append(record)
     model=Model().fit(history) if ready else None
     production=None
     if ready:
         X,state,ordered=matrix(history); production=ScenarioAI(X,state,ordered); del X
+        production.manshu=manshu.fit(history)
     if not ready: raise RuntimeError('学習・検証データ不足。既存公開版を保持します。')
-    payload={'version':13,'model':'LightGBM グレード・レース区分・オリジナル展示連動','status':'ready','trained_at':dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'),'history_n':len(history),'train_n':len(train),'from':days[0],'to':days[-1],'test_from':split,'missing':missing,'history_reports':fetch_reports,'requested_days':args.days,'metrics':metrics,'replay':replay,'stats_n':sum(all(all(b.get(k) is not None for k in ('national','local','motor2','motor3')) for b in r['boats']) for r in history),'original_history_n':sum(original.has_original(r) for r in history),'preview_n':sum(complete(r) for r in history),'tech_n':sum(r.get('tech') in range(1,7) for r in history)}
+    payload={'version':14,'model':'LightGBM グレード・展示・万舟発生分析','status':'ready','trained_at':dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'),'history_n':len(history),'train_n':len(train),'from':days[0],'to':days[-1],'test_from':split,'missing':missing,'history_reports':fetch_reports,'requested_days':args.days,'metrics':metrics,'replay':replay,'stats_n':sum(all(all(b.get(k) is not None for k in ('national','local','motor2','motor3')) for b in r['boats']) for r in history),'original_history_n':sum(original.has_original(r) for r in history),'preview_n':sum(complete(r) for r in history),'tech_n':sum(r.get('tech') in range(1,7) for r in history)}
     if args.reuse_model:
         model_store.save(model_path,today,args.days,production,dict(model.st_history),payload)
         (model_path.parent/'trained.flag').write_text('trained',encoding='utf-8')
