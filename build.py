@@ -1,5 +1,6 @@
 """Build a mobile static race analysis app from official daily archives."""
 from grade import report as grade_report
+from stage import report as stage_report
 import argparse, collections, datetime as dt, itertools, json, math, pathlib, re, time
 from zoneinfo import ZoneInfo
 from concurrent.futures import ThreadPoolExecutor
@@ -234,6 +235,13 @@ def main():
         import numpy as np
         metrics['rank_metrics']=rank_metrics(test,forecasts)
         metrics['grades']=grade_report(test,forecasts)
+        metrics['stage_analysis']=stage_report(test,forecasts)
+        # Exact v11 feature set, same dates, architecture and target, independently fitted.
+        bx,bh,bo=matrix(train,extended=False); old=ScenarioAI(bx,bh,bo); del bx
+        old_forecasts=old.forecasts(test); del old,bh,bo
+        old_scores=evaluate(validation_model,test,forecasts=old_forecasts)
+        metrics['v12_compare']=[dict(label='v11 特徴量再学習',**{k:old_scores[k] for k in ('n','winner','triple','logloss','roi','roi_n')}),dict(label='v12 新特徴量',**{k:metrics[k] for k in ('n','winner','triple','logloss','roi','roi_n')})]
+        del old_forecasts
         metrics['periods']=[dict(start=split,end=test[-1]['date'],**{k:metrics[k] for k in ('n','winner','triple','top3','logloss','roi')})]
         # Earlier independent fixed holdout, trained only on preceding days.
         if len(days)>=100:
@@ -265,7 +273,7 @@ def main():
     if ready:
         X,state,ordered=matrix(history); production=ScenarioAI(X,state,ordered); del X
     if not ready: raise RuntimeError('学習・検証データ不足。既存公開版を保持します。')
-    payload={'version':11,'model':'LightGBM スタート隊形・決まり手連動 (v8モデル)','status':'ready','trained_at':dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'),'history_n':len(history),'train_n':len(train),'from':days[0],'to':days[-1],'test_from':split,'missing':missing,'history_reports':fetch_reports,'requested_days':args.days,'metrics':metrics,'replay':replay,'stats_n':sum(all(all(b.get(k) is not None for k in ('national','local','motor2','motor3')) for b in r['boats']) for r in history),'preview_n':sum(complete(r) for r in history),'tech_n':sum(r.get('tech') in range(1,7) for r in history)}
+    payload={'version':12,'model':'LightGBM 競走グレード・レース区分・展示連動','status':'ready','trained_at':dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'),'history_n':len(history),'train_n':len(train),'from':days[0],'to':days[-1],'test_from':split,'missing':missing,'history_reports':fetch_reports,'requested_days':args.days,'metrics':metrics,'replay':replay,'stats_n':sum(all(all(b.get(k) is not None for k in ('national','local','motor2','motor3')) for b in r['boats']) for r in history),'preview_n':sum(complete(r) for r in history),'tech_n':sum(r.get('tech') in range(1,7) for r in history)}
     if args.reuse_model:
         model_store.save(model_path,today,args.days,production,dict(model.st_history),payload)
         (model_path.parent/'trained.flag').write_text('trained',encoding='utf-8')

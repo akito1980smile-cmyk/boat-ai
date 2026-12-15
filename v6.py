@@ -7,8 +7,8 @@ from lightgbm import LGBMClassifier
 from ml import History, key, val
 
 class RecentHistory(History):
-    def __init__(self):
-        super().__init__(); self.recent=defaultdict(deque); self.motor_last={}
+    def __init__(self, extended=True):
+        super().__init__(extended=extended); self.recent=defaultdict(deque); self.motor_last={}
     def vector(self,r,b):
         f=super().vector(r,b); day=date.fromisoformat(r['date']); hist=self.recent.get(b['id'],())
         for w in (7,30,90):
@@ -33,8 +33,8 @@ class RecentHistory(History):
                 self.motor_last[m]=(day,rate)
         super().update(r)
 
-def matrix(races):
-    state=RecentHistory(); ordered=sorted(races,key=key); x=None; pos=0
+def matrix(races, extended=True):
+    state=RecentHistory(extended=extended); ordered=sorted(races,key=key); x=None; pos=0
     for _,g in groupby(ordered,key=lambda r:r['date']):
         batch=list(g); a=np.asarray([v for r in batch for v in state.rows(r)],dtype=np.float32)
         if x is None:x=np.empty((len(ordered)*6,a.shape[1]),dtype=np.float32)
