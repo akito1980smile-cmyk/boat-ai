@@ -13,6 +13,6 @@ class StageTests(unittest.TestCase):
     def test_feature_no_leak(self):
         r=sample(1)[0]; b=r['boats'][0]; self.assertEqual(str(preview_features(r,b)),str(preview_features(dict(r,order=[6,5,4],actual_course=[6]*6),b)))
     def test_dimensions(self):
-        r=sample(6);a,_,_=matrix(r,extended=False);b,_,_=matrix(r);self.assertEqual(b.shape[1]-a.shape[1],17)
+        r=sample(6);a,_,_=matrix(r,extended=False);b,_,_=matrix(r,original=False);self.assertEqual(b.shape[1]-a.shape[1],17)
     def test_report(self):
         r=sample(1)[0];r.update(grade=1,stage='予選',order=[2,1,3],payout=400); f=([.1,.5,.1,.1,.1,.1],[{'order':[2,1,3]}]); a=report([r],[f])[0];self.assertEqual(a['winner'],1);self.assertEqual(a['baseline'],0);self.assertEqual(a['stages'][0]['n'],1);self.assertEqual(a['roi'],4)
