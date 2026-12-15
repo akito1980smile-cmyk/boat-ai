@@ -15,7 +15,7 @@ ROOT=pathlib.Path(__file__).parent
 
 def signature():
     h=hashlib.sha256()
-    for name in ('build.py','grade.py','stage.py','source.py','ml.py','v6.py','v7.py','v8.py','model_store.py','requirements.txt'):
+    for name in ('build.py','grade.py','stage.py','original.py','source.py','ml.py','v6.py','v7.py','v8.py','model_store.py','requirements.txt'):
         h.update((ROOT/name).read_bytes())
     h.update(lightgbm.__version__.encode())
     return h.hexdigest()
@@ -54,7 +54,7 @@ def load(path,day,days):
     with gzip.open(path,'rt',encoding='utf-8') as f:d=json.load(f)
     if d['schema']!=1 or d['signature']!=signature() or d['day']!=str(day) or d['days']!=days:raise ValueError('cache date, code or days mismatch')
     p=d['payload']
-    if p['version']!=12 or p['status']!='ready' or not p['metrics']:raise ValueError('cache metadata invalid')
+    if p['version']!=13 or p['status']!='ready' or not p['metrics']:raise ValueError('cache metadata invalid')
     model=decode(d['model'])
     if not isinstance(model,ScenarioAI):raise ValueError('wrong model type')
     return model,decode(d['st']),p

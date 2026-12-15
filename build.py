@@ -1,6 +1,7 @@
 """Build a mobile static race analysis app from official daily archives."""
 from grade import report as grade_report
 from stage import report as stage_report
+import original
 import argparse, collections, datetime as dt, itertools, json, math, pathlib, re, time
 from zoneinfo import ZoneInfo
 from concurrent.futures import ThreadPoolExecutor
@@ -138,6 +139,7 @@ def publish_live(today,production,st_history,payload,fetcher,strict=False,mode='
     cards=[]; reports=[]
     for day in (today,today+dt.timedelta(days=1)):
         batch,report=fetcher(day);reports.append(dict(date=str(day),**report))
+        original.collect(day,batch)
         if strict and day==today and report['state']=='error':
             raise RuntimeError('当日番組表の取得失敗。前回公開版を保持します: '+str(report.get('error')))
         cutoff=dt.datetime.now(ZoneInfo('Asia/Tokyo')).strftime('%Y-%m-%d %H:%M:%S')
@@ -146,7 +148,7 @@ def publish_live(today,production,st_history,payload,fetcher,strict=False,mode='
         for r in batch:
             r['closed']=r['finished'] or r['invalid'] or r['closed_at']<=cutoff
             prob=None if r['closed'] else next(live_probs)
-            r['preview_counts']={k:sum(b.get(k) is not None for b in r['boats']) for k in ('ex','st','course')}
+            r['preview_counts']={k:sum(b.get(k) is not None for b in r['boats']) for k in ('ex','st','course')+original.FIELDS}
             r['preview_counts']['weather']=int(r.get('wind') is not None and r.get('speed') is not None)
             r['fetched_at']=report.get('fetched_at')
             if not r['closed']:
@@ -156,7 +158,7 @@ def publish_live(today,production,st_history,payload,fetcher,strict=False,mode='
             for k in ('order','tech','actual_st','actual_course','payout'):r.pop(k,None)
             cards.append(r)
     if strict and today!=dt.datetime.now(ZoneInfo('Asia/Tokyo')).date():raise RuntimeError('日付が変わったため再実行してください')
-    payload=dict(payload,cards=cards,live_reports=reports,update_mode=mode,updated=dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'))
+    payload=dict(payload,cards=cards,live_reports=reports,original_boatcast_enabled=original.os.environ.get('ORIGINAL_BOATCAST')=='true',update_mode=mode,updated=dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'))
     tmp=SITE/'data.tmp';tmp.write_text(json.dumps(payload,ensure_ascii=False,separators=(',',':'),allow_nan=False),encoding='utf-8');tmp.replace(SITE/'data.json')
     print('Historical races:',payload['history_n'],'schedule:',len(cards),'mode:',mode,flush=True)
 
@@ -189,6 +191,7 @@ def main():
     with ThreadPoolExecutor(max_workers=4) as pool:
         for day,(rows,report) in zip(requested,pool.map(historical,requested)):
             if report['state'] in ('error','fallback') or not rows:fetch_reports.append(dict(date=str(day),**report))
+            original.merge(rows,original.load_day(day))
             races=[r for r in rows if 'order' in r]; history.extend(races)
             if not races: missing.append(str(day))
             print(day,len(races),flush=True)
@@ -236,11 +239,22 @@ def main():
         metrics['rank_metrics']=rank_metrics(test,forecasts)
         metrics['grades']=grade_report(test,forecasts)
         metrics['stage_analysis']=stage_report(test,forecasts)
+        metrics['original_analysis']=original.report(test)
+        metrics['original_train_n']=sum(original.has_original(r) for r in train)
+        metrics['original_test_n']=sum(original.has_original(r) for r in test)
+        if metrics['original_train_n'] and metrics['original_test_n']:
+            ox,oh,oo=matrix(train,original=False); om=ScenarioAI(ox,oh,oo); del ox
+            pairs=[(r,f) for r,f in zip(test,forecasts) if original.has_original(r)]
+            subset_r=[r for r,f in pairs]; new_f=[f for r,f in pairs]
+            old_s=evaluate(validation_model,subset_r,forecasts=om.forecasts(subset_r)); new_s=evaluate(validation_model,subset_r,forecasts=new_f)
+            metrics['original_compare']=[dict(label=l,**{k:a[k] for k in ('n','winner','triple','logloss','roi','roi_n')}) for l,a in [('v12 相当（独自展示なし）',old_s),('v13 独自展示あり',new_s)]]
+            del om,oh,oo,new_f,pairs
+        else: metrics['original_compare']=[]
         # Exact v11 feature set, same dates, architecture and target, independently fitted.
         bx,bh,bo=matrix(train,extended=False); old=ScenarioAI(bx,bh,bo); del bx
         old_forecasts=old.forecasts(test); del old,bh,bo
         old_scores=evaluate(validation_model,test,forecasts=old_forecasts)
-        metrics['v12_compare']=[dict(label='v11 特徴量再学習',**{k:old_scores[k] for k in ('n','winner','triple','logloss','roi','roi_n')}),dict(label='v12 新特徴量',**{k:metrics[k] for k in ('n','winner','triple','logloss','roi','roi_n')})]
+        metrics['v12_compare']=[dict(label='v11 特徴量再学習',**{k:old_scores[k] for k in ('n','winner','triple','logloss','roi','roi_n')}),dict(label='v13 新特徴量',**{k:metrics[k] for k in ('n','winner','triple','logloss','roi','roi_n')})]
         del old_forecasts
         metrics['periods']=[dict(start=split,end=test[-1]['date'],**{k:metrics[k] for k in ('n','winner','triple','top3','logloss','roi')})]
         # Earlier independent fixed holdout, trained only on preceding days.
@@ -254,7 +268,7 @@ def main():
     def complete(r): return all(b.get('ex') is not None and b.get('st') is not None for b in r['boats']) and wind_group(r) is not None
     if ready:
         m=validation_model; subset=[r for r in test if complete(r)]
-        stripped=lambda r:dict(r,wind=None,speed=None,wave=None,air=None,water=None,boats=[dict(b,ex=None,st=None,course=None) for b in r['boats']])
+        stripped=lambda r:dict(r,wind=None,speed=None,wave=None,air=None,water=None,boats=[dict(b,ex=None,st=None,course=None,**{k:None for k in original.FIELDS}) for b in r['boats']])
         a=evaluate(m,subset,forecasts=rank.forecasts(subset)); masked=[stripped(r) for r in subset]; b=evaluate(m,masked,forecasts=rank.forecasts(masked)); techniques=[(r,f) for r,f in zip(test,forecasts) if r.get('tech') in range(1,7)]
         metrics['preview']={'n':len(subset),'with':a['logloss'],'without':b['logloss'],'winner_with':a['winner'],'winner_without':b['winner'],'tech_n':len(techniques),'tech_acc':sum(max(range(6),key=lambda i:f[2][r['order'][0]-1][i])+1==r['tech'] for r,f in techniques)/len(techniques) if techniques else None}
         base_model=Model(use_stats=False).fit(train)
@@ -273,7 +287,7 @@ def main():
     if ready:
         X,state,ordered=matrix(history); production=ScenarioAI(X,state,ordered); del X
     if not ready: raise RuntimeError('学習・検証データ不足。既存公開版を保持します。')
-    payload={'version':12,'model':'LightGBM 競走グレード・レース区分・展示連動','status':'ready','trained_at':dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'),'history_n':len(history),'train_n':len(train),'from':days[0],'to':days[-1],'test_from':split,'missing':missing,'history_reports':fetch_reports,'requested_days':args.days,'metrics':metrics,'replay':replay,'stats_n':sum(all(all(b.get(k) is not None for k in ('national','local','motor2','motor3')) for b in r['boats']) for r in history),'preview_n':sum(complete(r) for r in history),'tech_n':sum(r.get('tech') in range(1,7) for r in history)}
+    payload={'version':13,'model':'LightGBM グレード・レース区分・オリジナル展示連動','status':'ready','trained_at':dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'),'history_n':len(history),'train_n':len(train),'from':days[0],'to':days[-1],'test_from':split,'missing':missing,'history_reports':fetch_reports,'requested_days':args.days,'metrics':metrics,'replay':replay,'stats_n':sum(all(all(b.get(k) is not None for k in ('national','local','motor2','motor3')) for b in r['boats']) for r in history),'original_history_n':sum(original.has_original(r) for r in history),'preview_n':sum(complete(r) for r in history),'tech_n':sum(r.get('tech') in range(1,7) for r in history)}
     if args.reuse_model:
         model_store.save(model_path,today,args.days,production,dict(model.st_history),payload)
         (model_path.parent/'trained.flag').write_text('trained',encoding='utf-8')

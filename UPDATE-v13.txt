@@ -1,0 +1,20 @@
+競艇AI予想 v13 オリジナル展示タイム対応版
+
+このZIPはv11/v12の既存リポジトリに上書きする更新用です。site/data.jsonは上書きしません。
+1. ルートの各 .py、.php、app.js、index.html、sw.js、requirements.txt をリポジトリ直下へ。
+2. site/ の3ファイルは既存の site/ へ、tests/ の全テストは既存 tests/ へ。
+3. .github/workflows/pages.yml は最後に上書き。途中のActions失敗はファイル混在が原因の可能性があります。
+4. BOATCASTの利用条件を確認し、許可される場合だけ GitHub Settings > Secrets and variables > Actions > Variables > New repository variable で ORIGINAL_BOATCAST を true に設定。
+   OFFでも既存展示タイム・v12機能は動作します。ONの場合、公開PHPライブラリ boatrace/scraper-boatcast 0.3.0 を導入し、当日の展示公表済み・締切まで35分以内のレースから取得を試みます。
+   外部ライブラリのインストールや取得が失敗しても標準の予想処理を続けます。実サイト接続・ライブラリ導入は未検証。
+5. Actions から workflow_dispatch を実行。初回または過去CSV追加後は force_train を有効にして再学習してください。
+6. 公開画面を Ctrl+F5 で再読み込み。「直前情報・決まり手」および「学習・検証」内のオリジナル展示タイム分析を確認。
+
+過去データ取り込み: original-data/YYYY-MM-DD.csv を作成・アップロード（template.csv はヘッダーだけの空テンプレート）。
+各行は1艇。date=YYYY-MM-DD, venue=1〜24, race=1〜12, boat=1〜6, racer_id=登録番号, captured_at=実際の取得日時 ISO8601（+09:00等の時差必須）, lap_time=一周秒, half_lap_time=半周秒, turn_time=回り足秒, straight_time=直線秒。未計測は空欄。標準展示タイムは既存APIから取得します。
+締切前かつ当日の取得時刻が確認できる行だけ結合。実際の取得日時を捏造しないでください。CSVは利用・再配布許諾のあるデータのみ。
+BOATCASTは過去730日を一括取得できることを確認していません。データは同日の取得時にキャッシュ保存、次回以降の学習に利用します。GitHub Actionsキャッシュは期限・容量による削除があるため永続保管ではありません。必要なら許諾済みデータをCSVで保管。
+一周と半周は別項目。項目別の取得艇数・6艇完備件数・単独最速艇の着順率を表示。同率最速は除外。
+新規特徴量16個（4種×値・最速差・順位・取得数）。独自展示が学習・検証の双方にある場合のみ、同一検証レースでv12相当モデルと比較します。
+初回は独自展示の学習データが0件の場合があります。その場合新項目の実績効果は未確認であり、既存のモデルを利用。次回以降の学習から反映されます。
+検証: Python 45件、JS構文、PHP構文、YAML構文。BOATCAST実接続とGitHub公開は未検証。

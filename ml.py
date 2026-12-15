@@ -5,14 +5,16 @@ from itertools import groupby
 import math
 from grade import features as grade_features
 from stage import preview_features
+from original import features as original_features
 import numpy as np
 from lightgbm import LGBMClassifier
 
 def key(r): return r['date'],r['venue'],r['race']
 def val(x): return float(x) if x is not None else np.nan
 class History:
-    def __init__(self, extended=True):
+    def __init__(self, extended=True, original=True):
         self.extended=extended
+        self.original=original
         self.c=defaultdict(lambda:[0,0,0,0.,0.]); self.motor=defaultdict(deque)
     def vector(self,r,b):
         n=b['n']; course=b.get('course') or n; day=date.fromisoformat(r['date']); motor=b.get('motor')
@@ -26,6 +28,7 @@ class History:
             count,w,ns,s,ss=self.c.get(k,[0,0,0,0.,0.]); f.extend([count,(w+2)/(count+12),s/ns if ns else np.nan,math.sqrt(max(0,ss/ns-(s/ns)**2)) if ns>1 else np.nan])
         f.extend(grade_features(r))
         if self.extended: f.extend(preview_features(r,b))
+        if self.extended and self.original: f.extend(original_features(r,b))
         hist=self.motor.get((r['venue'],motor),()) if motor is not None else ()
         recent=[x for x in hist if 0<(day-x[0]).days<=30]
         f.extend([len(recent),(sum(x[1] for x in recent)+1)/(len(recent)+6),sum(x[2] for x in recent)/len(recent) if recent else np.nan]); return f
