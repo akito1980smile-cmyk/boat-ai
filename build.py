@@ -1,4 +1,5 @@
 """Build a mobile static race analysis app from official daily archives."""
+import insights
 import frame_stats
 from grade import report as grade_report
 from stage import report as stage_report
@@ -19,7 +20,7 @@ def one_group(order):
 def wind_group(r):
     d,s=r.get('wind'),r.get('speed')
     if s is None or d is None: return None
-    direction='calm' if d==17 or s==0 else 'tail' if 3<=d<=7 else 'head' if 11<=d<=15 else 'cross'
+    direction='calm' if d==18 or s==0 else 'tail' if 3<=d<=7 else 'head' if 11<=d<=15 else 'cross'
     return direction, min(2,int(s//3))
 
 def feature_keys(r,b):
@@ -140,6 +141,7 @@ def evaluate(model, races, probabilities=None, forecasts=None):
 
 def publish_live(today,production,st_history,payload,fetcher,strict=False,mode='trained'):
     cards=[]; reports=[]
+    engine=insights.Neighbors(payload.get("_archive",{}))
     for day in (today,today+dt.timedelta(days=1)):
         batch,report=fetcher(day);reports.append(dict(date=str(day),**report))
         original.collect(day,batch)
@@ -159,14 +161,16 @@ def publish_live(today,production,st_history,payload,fetcher,strict=False,mode='
             if not r['closed']:
                 p,triples,methods=prob;r.update(prob=p,triples=triples,methods=methods,manshu_prob=next(high_probs))
                 r["manshu_combos"]=manshu_combo.rank(getattr(production,"manshu_combos",None),r,triples)
+                r["near"]=engine.find(r)
                 snapshot=odds.get((r["venue"],r["race"]))
                 if snapshot:r["manshu_odds"]=snapshot
                 for b in r['boats']:
                     n,total=st_history.get(b['id'],(0,0)); b['past_st']=total/n if n else None; b['past_st_n']=n
-            for k in ('order','tech','actual_st','actual_course','payout'):r.pop(k,None)
+            for k in ('order','tech','actual_st','actual_course','places','payout'):r.pop(k,None)
             cards.append(r)
     if strict and today!=dt.datetime.now(ZoneInfo('Asia/Tokyo')).date():raise RuntimeError('日付が変わったため再実行してください')
     payload=dict(payload,cards=cards,live_reports=reports,original_boatcast_enabled=original.os.environ.get('ORIGINAL_BOATCAST')=='true',update_mode=mode,updated=dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'))
+    payload.pop("_archive",None)
     if 'results_csv' in payload:
         (SITE/'results.csv').write_text(payload.pop('results_csv'),encoding='utf-8-sig')
     tmp=SITE/'data.tmp';tmp.write_text(json.dumps(payload,ensure_ascii=False,separators=(',',':'),allow_nan=False),encoding='utf-8');tmp.replace(SITE/'data.json')
@@ -294,11 +298,12 @@ def main():
         for r,forecast,high_p in zip(test,forecasts,high_probs):
             if r['date'] not in replay_days: continue
             p,triples,methods=forecast
-            record={k:v for k,v in r.items() if k not in ('order','tech','actual_st','actual_course','payout')}
+            record={k:v for k,v in r.items() if k not in ('order','tech','actual_st','actual_course','places','payout')}
             record.update(replay=True,closed=False,prob=p,triples=triples,methods=methods,actual_order=r['order'],actual_tech=r.get('tech'),manshu_prob=high_p)
             record["manshu_combos"]=manshu_combo.rank(high_combo_model,r,triples)
             record["actual_manshu"]=manshu_combo.label(r)
             replay.append(record)
+        metrics["holdout"]=insights.validate(train,test,forecasts,replay)
     model=Model().fit(history) if ready else None
     production=None
     if ready:
@@ -306,8 +311,10 @@ def main():
         production.manshu=manshu.fit(history)
         production.manshu_combos=manshu_combo.fit(history)
     if not ready: raise RuntimeError('学習・検証データ不足。既存公開版を保持します。')
-    payload={'version':17,'model':'LightGBM グレード・展示・万舟3連単分析','status':'ready','trained_at':dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'),'history_n':len(history),'train_n':len(train),'from':days[0],'to':days[-1],'test_from':split,'missing':missing,'history_reports':fetch_reports,'requested_days':args.days,'metrics':metrics,'replay':replay,'stats_n':sum(all(all(b.get(k) is not None for k in ('national','local','motor2','motor3')) for b in r['boats']) for r in history),'original_history_n':sum(original.has_original(r) for r in history),'preview_n':sum(complete(r) for r in history),'tech_n':sum(r.get('tech') in range(1,7) for r in history)}
+    payload={'version':18,'model':'LightGBM グレード・展示・万舟3連単分析','status':'ready','trained_at':dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'),'history_n':len(history),'train_n':len(train),'from':days[0],'to':days[-1],'test_from':split,'missing':missing,'history_reports':fetch_reports,'requested_days':args.days,'metrics':metrics,'replay':replay,'stats_n':sum(all(all(b.get(k) is not None for k in ('national','local','motor2','motor3')) for b in r['boats']) for r in history),'original_history_n':sum(original.has_original(r) for r in history),'preview_n':sum(complete(r) for r in history),'tech_n':sum(r.get('tech') in range(1,7) for r in history)}
     payload['results_csv']=frame_stats.results_csv(history)
+    payload["_archive"]=insights.archive(history)
+    metrics["insights"]=insights.summary(history)
     if args.reuse_model:
         model_store.save(model_path,today,args.days,production,dict(model.st_history),payload)
         (model_path.parent/'trained.flag').write_text('trained',encoding='utf-8')

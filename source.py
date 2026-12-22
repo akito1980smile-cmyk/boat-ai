@@ -28,6 +28,7 @@ def parse(payload,day):
                 # Reject mismatch between result and card registration when reported.
                 if all((rr.get(str(b['n'])) or {}).get('number') in (None,b['id']) for b in boats):
                     row['order']=[ranks.index(i)+1 for i in (1,2,3)]
+                    row['places']=ranks if all(type(x) is int for x in ranks) and sorted(ranks)==list(range(1,7)) else None
                     row['tech']=integer(res.get('technique_number'),1,6)
                     row['actual_course']=[integer((rr.get(str(n)) or {}).get('course_number'),1,6) for n in range(1,7)]
                     row['actual_st']=[number((rr.get(str(n)) or {}).get('start_timing'),-.99,.99) for n in range(1,7)]
@@ -44,7 +45,7 @@ def fetch_with_status(day,force=False):
             candidate=json.loads(path.read_text(encoding='utf-8'))
             if isinstance(candidate,list) and candidate and all(r.get('finished') or r.get('invalid') for r in candidate):cached=candidate
         except (OSError,ValueError,TypeError,AttributeError):pass
-    if cached is not None and not force:return cached,{'state':'cache','count':len(cached)}
+    if cached is not None and not force and all('places' in r or 'order' not in r for r in cached):return cached,{'state':'cache','count':len(cached)}
     root='api' if day.year>=today.year-1 else 'api-archive'
     url=f'https://boatraceopenapi.github.io/{root}/v1/{day.year}/{day:%Y%m%d}.json'
     error=None
