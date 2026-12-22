@@ -172,6 +172,7 @@ def publish_live(today,production,st_history,payload,fetcher,strict=False,mode='
             cards.append(r)
     if strict and today!=dt.datetime.now(ZoneInfo('Asia/Tokyo')).date():raise RuntimeError('日付が変わったため再実行してください')
     payload=dict(payload,cards=cards,live_reports=reports,original_boatcast_enabled=original.os.environ.get('ORIGINAL_BOATCAST')=='true',update_mode=mode,updated=dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'))
+    payload['collector']=dict(mode=original.mode(),today=str(today),live=original.coverage([r for r in cards if r['date']==str(today)]),archive_days=len(list(original.CACHE.glob('????-??-??.json'))))
     payload.pop("_archive",None)
     payload.pop("_screen",None)
     if 'results_csv' in payload:
@@ -261,16 +262,21 @@ def main():
         metrics['grades']=grade_report(test,forecasts)
         metrics['venue_frames']=frame_stats.report(history)
         metrics['stage_analysis']=stage_report(test,forecasts)
+        metrics['original_history']=original.coverage(history)
+        metrics['original_probe']=original.probe(history,today)
         metrics['original_analysis']=original.report(test)
+        without_original={}
         metrics['original_train_n']=sum(original.has_original(r) for r in train)
         metrics['original_test_n']=sum(original.has_original(r) for r in test)
         if metrics['original_train_n'] and metrics['original_test_n']:
             ox,oh,oo=matrix(train,original=False); om=ScenarioAI(ox,oh,oo); del ox
             pairs=[(r,f) for r,f in zip(test,forecasts) if original.has_original(r)]
             subset_r=[r for r,f in pairs]; new_f=[f for r,f in pairs]
-            old_s=evaluate(validation_model,subset_r,forecasts=om.forecasts(subset_r)); new_s=evaluate(validation_model,subset_r,forecasts=new_f)
+            old_forecasts_original=om.forecasts(subset_r)
+            without_original={id(r):[dict(order=z['order'],p=z['p']) for z in f[1]] for r,f in zip(subset_r,old_forecasts_original)}
+            old_s=evaluate(validation_model,subset_r,forecasts=old_forecasts_original); new_s=evaluate(validation_model,subset_r,forecasts=new_f)
             metrics['original_compare']=[dict(label=l,**{k:a[k] for k in ('n','winner','triple','logloss','roi','roi_n')}) for l,a in [('v12 相当（独自展示なし）',old_s),('v13 独自展示あり',new_s)]]
-            del om,oh,oo,new_f,pairs
+            del om,oh,oo,new_f,pairs,old_forecasts_original
         else: metrics['original_compare']=[]
         # Exact v11 feature set, same dates, architecture and target, independently fitted.
         bx,bh,bo=matrix(train,extended=False); old=ScenarioAI(bx,bh,bo); del bx
@@ -309,7 +315,8 @@ def main():
             record["actual_manshu"]=manshu_combo.label(r)
             replay.append(record)
         metrics["holdout"]=insights.validate(train,test,forecasts,replay)
-        metrics["screens"].insert(0,selection.evaluate(train,test,forecasts,replay))
+        metrics["screens"].insert(0,selection.evaluate(train,test,forecasts,replay,without_original))
+        del without_original
     model=Model().fit(history) if ready else None
     production=None
     if ready:
@@ -317,7 +324,7 @@ def main():
         production.manshu=manshu.fit(history)
         production.manshu_combos=manshu_combo.fit(history)
     if not ready: raise RuntimeError('学習・検証データ不足。既存公開版を保持します。')
-    payload={'version':19,'model':'LightGBM グレード・展示・万舟3連単分析','status':'ready','trained_at':dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'),'history_n':len(history),'train_n':len(train),'from':days[0],'to':days[-1],'test_from':split,'missing':missing,'history_reports':fetch_reports,'requested_days':args.days,'metrics':metrics,'replay':replay,'stats_n':sum(all(all(b.get(k) is not None for k in ('national','local','motor2','motor3')) for b in r['boats']) for r in history),'original_history_n':sum(original.has_original(r) for r in history),'preview_n':sum(complete(r) for r in history),'tech_n':sum(r.get('tech') in range(1,7) for r in history)}
+    payload={'version':20,'model':'LightGBM グレード・展示・万舟3連単分析','status':'ready','trained_at':dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'),'history_n':len(history),'train_n':len(train),'from':days[0],'to':days[-1],'test_from':split,'missing':missing,'history_reports':fetch_reports,'requested_days':args.days,'metrics':metrics,'replay':replay,'stats_n':sum(all(all(b.get(k) is not None for k in ('national','local','motor2','motor3')) for b in r['boats']) for r in history),'original_history_n':sum(original.has_original(r) for r in history),'preview_n':sum(complete(r) for r in history),'tech_n':sum(r.get('tech') in range(1,7) for r in history)}
     payload['results_csv']=frame_stats.results_csv(history)
     payload["_archive"]=insights.archive(history)
     metrics["insights"]=insights.summary(history)

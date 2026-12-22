@@ -1,6 +1,7 @@
 """Original exhibition: pre-deadline snapshots only, joined by date/venue/race/boat.
 Source: BOATCAST via optional boatrace/scraper-boatcast; trusted user CSV imports.
 """
+import unicodedata
 import csv, json, math, os, pathlib, subprocess, time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -29,7 +30,7 @@ def deadline(r):
         x=datetime.fromisoformat(r['closed_at']);return x.replace(tzinfo=JST) if x.tzinfo is None else x.astimezone(JST)
     except (ValueError,TypeError,KeyError):return None
 
-def namekey(s):return ''.join(str(s or '').split())
+def namekey(s):return ''.join(unicodedata.normalize('NFKC',str(s or '')).split())
 
 def load_day(day):
     records=[]
@@ -62,7 +63,14 @@ def merge(rows,records,now=None):
         for b in r['boats']:
             candidates=[(t,x) for t,x in idx.get((r['date'],r['venue'],r['race'],b['n']),[]) if t.date().isoformat()==r['date'] and t<end and x.get('racer_id')==b['id']]
             if not candidates:continue
-            t,x=max(candidates,key=lambda z:z[0]);b.update({k:num(x.get(k)) for k in FIELDS});b['original_at']=t.isoformat();b['original_source']=x.get('source','CSV')
+            for t,x in sorted(candidates,key=lambda z:z[0]):
+                for k in FIELDS:
+                    v=num(x.get(k))
+                    if v is not None:
+                        b[k]=v
+                        b.setdefault('original_times',{})[k]=t.isoformat()
+                    else:b.setdefault(k,None)
+                b['original_at']=t.isoformat();b['original_source']=x.get('source','CSV')
     return rows
 
 def parse_boatcast(r,raw,at):
@@ -76,30 +84,6 @@ def parse_boatcast(r,raw,at):
         vals={k:num(x.get(k)) for k in FIELDS}
         if any(v is not None for v in vals.values()):out.append(dict(date=r['date'],venue=r['venue'],race=r['race'],boat=b['n'],racer_id=b['id'],captured_at=at.isoformat(),source='BOATCAST',**vals))
     return out
-
-def collect(day,rows):
-    records=load_day(day);now=datetime.now(JST);merge(rows,records,now)
-    if os.environ.get('ORIGINAL_BOATCAST')!='true' or not (ROOT/'vendor'/'autoload.php').exists() or day!=now.date():return rows
-    start=time.monotonic();new=[]
-    # Only upcoming races within 35 minutes, not completed, and not already fully captured.
-    for r in sorted(rows,key=lambda x:x.get('closed_at','')):
-        end=deadline(r); now=datetime.now(JST)
-        if time.monotonic()-start>100:break
-        if not end or not now<end<=now+timedelta(minutes=35) or r.get('finished') or r.get('invalid') or r['venue']==3:continue
-        if all(b.get('original_at') for b in r['boats']):continue
-        if not any(b.get('ex') is not None for b in r['boats']):continue
-        try:
-            p=subprocess.run(['php',str(ROOT/'original_boatcast.php'),str(day),str(r['venue']),str(r['race'])],capture_output=True,text=True,timeout=12,check=True)
-            new.extend(parse_boatcast(r,json.loads(p.stdout),datetime.now(JST)))
-        except (OSError,ValueError,subprocess.SubprocessError) as e:print(f'WARN original {day} {r["venue"]}/{r["race"]}: {type(e).__name__}',flush=True)
-        time.sleep(1)
-    if new:
-        CACHE.mkdir(exist_ok=True);p=CACHE/f'{day}.json';tmp=p.with_suffix('.tmp')
-        # Save only BOATCAST observations; imported CSVs remain in their own directory.
-        kept=[x for x in records if isinstance(x,dict) and x.get('source')=='BOATCAST']+new
-        tmp.write_text(json.dumps(kept,ensure_ascii=False),encoding='utf-8');tmp.replace(p)
-        merge(rows,new,datetime.now(JST))
-    return rows
 
 def features(r,b):
     out=[]
@@ -128,3 +112,104 @@ def report(rs,fs=None):
     return out
 
 def has_original(r):return any(num(b.get(k)) is not None for b in r['boats'] for k in FIELDS)
+
+def expected(v):
+    if v==3:return ()
+    return (FIELDS[1] if v==1 else FIELDS[0],FIELDS[2])+(() if v==12 else (FIELDS[3],))
+
+def counts(r):
+    return [sum(num(b.get(k)) is not None for b in r['boats']) for k in FIELDS]
+
+def complete(r):
+    fields=expected(r['venue'])
+    return bool(fields) and len(r['boats'])==6 and all(num(b.get(k)) is not None for b in r['boats'] for k in fields)
+
+def mode():
+    if os.getenv('ORIGINAL_BOATCAST')!='true':return 'disabled'
+    if not (ROOT/'vendor'/'autoload.php').is_file():return 'adapter'
+    return 'enabled'
+
+def request(r):
+    p=subprocess.run(['php',str(ROOT/'original_boatcast.php'),r['date'],str(r['venue']),str(r['race'])],capture_output=True,text=True,timeout=10,check=True)
+    return json.loads(p.stdout)
+
+def save_day(day,records):
+    unique={}
+    for x in records:
+        if not isinstance(x,dict) or x.get('source')!='BOATCAST':continue
+        key=tuple(x.get(k) for k in ('date','venue','race','boat','racer_id','captured_at'))
+        unique[key]=x
+    CACHE.mkdir(exist_ok=True)
+    p=CACHE/f'{day}.json'
+    tmp=p.with_suffix('.tmp')
+    tmp.write_text(json.dumps(list(unique.values()),ensure_ascii=False,separators=(',',':')),encoding='utf-8')
+    tmp.replace(p)
+
+def collect(day,rows):
+    records=load_day(day);now=datetime.now(JST);merge(rows,records,now)
+    enabled=mode();start=time.monotonic()
+    for r in sorted(rows,key=lambda a:a.get('closed_at','')):
+        end=deadline(r);now=datetime.now(JST)
+        if complete(r):state='complete'
+        elif not expected(r['venue']):state='unsupported'
+        elif not end or r.get('invalid'):state='invalid'
+        elif r.get('finished') or end<=now:state='closed'
+        elif enabled!='enabled':state=enabled
+        elif day!=now.date() or end>now+timedelta(minutes=35):state='early'
+        elif time.monotonic()-start>95:state='budget'
+        else:
+            try:
+                raw=request(r);at=datetime.now(JST)
+                new=parse_boatcast(r,raw,at)
+                if at>=end:state='late'
+                elif new:
+                    records.extend(new);save_day(day,records)
+                    merge([r],records,at)
+                    state='complete' if complete(r) else 'partial'
+                elif not isinstance(raw,dict) or (raw.get('date'),raw.get('stadium_number'),raw.get('race_number'))!=(r['date'],r['venue'],r['race']) or not isinstance(raw.get('racers'),dict):state='schema'
+                elif any(isinstance(b,dict) and any(num(b.get(k)) for k in FIELDS) for b in raw['racers'].values()):state='identity'
+                else:state='empty'
+            except subprocess.TimeoutExpired:state='timeout'
+            except subprocess.CalledProcessError:state='provider'
+            except (ValueError,TypeError):state='schema'
+            except OSError as exc:
+                if isinstance(exc,FileNotFoundError) and exc.filename=='php':state='adapter'
+                else:raise
+            print('Original',day,r['venue'],r['race'],state,flush=True)
+            time.sleep(1)
+        r['original_status']=state
+    return rows
+
+def coverage(rows):
+    out=[dict(n=0,any=0,full=0,fields=[0]*4,expected=[k in expected(v) for k in FIELDS]) for v in range(1,25)]
+    for r in rows:
+        a=out[r['venue']-1];a['n']+=1
+        ns=counts(r);a['any']+=int(any(ns));a['full']+=int(complete(r))
+        for i,n in enumerate(ns):a['fields'][i]+=int(n==6)
+    return out
+
+def probe(history,today):
+    # Historical samples are diagnostic only. Never invent a pre-deadline timestamp.
+    if mode()!='enabled':return []
+    byday={}
+    for r in history:
+        if r['venue'] not in (3,) and all(b.get('name') for b in r['boats']):
+            byday.setdefault(r['date'],r)
+    out=[]
+    for age in (1,7,30,90,180,365,730):
+        day=str(today-timedelta(days=age));r=byday.get(day)
+        if not r:
+            out.append(dict(day=day,state='missing'));continue
+        try:
+            raw=request(r)
+            correct=isinstance(raw,dict) and (raw.get('date'),raw.get('stadium_number'),raw.get('race_number'))==(r['date'],r['venue'],r['race'])
+            boats=raw.get('racers') if correct else None
+            if not isinstance(boats,dict):state='schema'
+            else:
+                valid=[b for b in r['boats'] if isinstance(boats.get(str(b['n'])),dict) and namekey(boats[str(b['n'])].get('name'))==namekey(b['name']) and boats[str(b['n'])].get('entry_number')==b['n']]
+                if len(valid)!=6:state='identity'
+                else:state='found' if any(all(num(boats[str(b['n'])].get(k)) for b in valid) for k in FIELDS) else 'empty'
+        except (OSError,ValueError,subprocess.SubprocessError):state='provider'
+        out.append(dict(day=day,venue=r['venue'],race=r['race'],state=state))
+        time.sleep(1)
+    return out

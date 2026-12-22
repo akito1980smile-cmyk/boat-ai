@@ -76,7 +76,7 @@ def solve(x,y,prior,penalty):
     if not np.isfinite(result.x).all():raise ValueError('venue model error')
     return result.x
 
-def fit(rows):
+def fit(rows,original_enabled=True):
     state=empty();rows=sorted(rows,key=lambda r:r['date'])
     x=np.empty((len(rows),6,21),dtype=np.float32)
     i=0
@@ -89,6 +89,7 @@ def fit(rows):
     y=np.array([r['order'][0]-1 for r in rows])
     counts=np.any(x[:,:,-4:]!=0,axis=1).sum(axis=0)
     x[:,:, -4:][:,:,counts<100]=0
+    if not original_enabled:x[:,:,-4:]=0
     global_w=solve(x,y,np.zeros(x.shape[2]),30)
     local={}
     for v in np.unique(venues):
@@ -129,8 +130,10 @@ def score(groups,key,r,orders):
         if r['order'] in orders[:k]:
             a[i][0]+=1;a[i][1]+=r['payout']
 
-def evaluate(train,test,forecasts,replay=()):
+def evaluate(train,test,forecasts,replay=(),without_original=None):
     model=fit(train)
+    control=fit(train,False) if without_original else None
+    if control:control["state"]=model["state"]
     bykey={(r['date'],r['venue'],r['race']):r for r in replay}
     groups={};paid=0
     assert max(r['date'] for r in train)<min(r['date'] for r in test)
@@ -146,6 +149,10 @@ def evaluate(train,test,forecasts,replay=()):
             paid+=1;v=str(r['venue'])
             base=[z['order'] for z in sorted(f[1],key=lambda z:-z['p'])[:10]]
             orders=[z[0] for z in p['top']]
+            if control and id(r) in without_original:
+                other=predict(control,r,without_original[id(r)])
+                score(groups,'without',r,[z[0] for z in other['top']])
+                score(groups,'with',r,orders)
             for group in ('base','base'+v):score(groups,group,r,base)
             for group in ('all','all'+v,p['grade'] if p['ready'] else 'waiting'):
                 score(groups,group,r,orders)
