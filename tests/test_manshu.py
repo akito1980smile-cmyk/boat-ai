@@ -25,7 +25,7 @@ class ManshuTests(unittest.TestCase):
     def test_cache_roundtrip(self):
         rs=self.fixture();x,h,o=matrix(rs[:120]);m=ScenarioAI(x,h,o);m.manshu=manshu.fit(rs[:120]);m.manshu_combos=manshu_combo.fit(rs[:120]);day=dt.date(2026,12,15)
         with tempfile.TemporaryDirectory() as d:
-            p=Path(d)/'m.gz';model_store.save(p,day,730,m,{},dict(version=20,status='ready',metrics={'n':30}));loaded,_,_=model_store.load(p,day,730);np.testing.assert_allclose(manshu.predict(m.manshu,rs[120:]),manshu.predict(loaded.manshu,rs[120:]))
+            p=Path(d)/'m.gz';model_store.save(p,day,730,m,{},dict(version=21,status='ready',metrics={'n':30}));loaded,_,_=model_store.load(p,day,730);np.testing.assert_allclose(manshu.predict(m.manshu,rs[120:]),manshu.predict(loaded.manshu,rs[120:]))
             r=rs[-1]; triples=m.forecasts([r])[0][1];self.assertEqual(manshu_combo.rank(m.manshu_combos,r,triples),manshu_combo.rank(loaded.manshu_combos,r,triples));self.assertEqual(len(manshu_combo.rank(loaded.manshu_combos,r,triples)),120)
     def test_odds(self):
         day=dt.date(2026,12,15);r=self.fixture(1)[0];r.update(date=str(day),closed_at='2026-12-15 12:00:00',finished=False,invalid=False);v,n=r['venue'],r['race'];now=dt.datetime(2026,12,15,11,58,tzinfo=manshu.JST)
