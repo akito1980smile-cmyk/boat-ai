@@ -1,5 +1,6 @@
 """Build a mobile static race analysis app from official daily archives."""
 import selection
+import backfill
 import insights
 import frame_stats
 from grade import report as grade_report
@@ -173,6 +174,11 @@ def publish_live(today,production,st_history,payload,fetcher,strict=False,mode='
     if strict and today!=dt.datetime.now(ZoneInfo('Asia/Tokyo')).date():raise RuntimeError('日付が変わったため再実行してください')
     payload=dict(payload,cards=cards,live_reports=reports,original_boatcast_enabled=original.os.environ.get('ORIGINAL_BOATCAST')=='true',update_mode=mode,updated=dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'))
     payload['collector']=dict(mode=original.mode(),today=str(today),live=original.coverage([r for r in cards if r['date']==str(today)]),archive_days=len(list(original.CACHE.glob('????-??-??.json'))))
+    progress=backfill.read(backfill.REPORT)
+    if progress.get('asof')!=str(today) or progress.get('days')!=payload.get('requested_days'):progress={}
+    payload['backfill']=progress or payload.get('initial_progress',{})
+    payload.pop('initial_progress',None)
+    payload['history_enabled']=original.os.getenv('HISTORY_ENABLED','true')=='true' and original.os.getenv('ORIGINAL_BOATCAST')=='true'
     payload.pop("_archive",None)
     payload.pop("_screen",None)
     if 'results_csv' in payload:
@@ -310,6 +316,7 @@ def main():
             if r['date'] not in replay_days: continue
             p,triples,methods=forecast
             record={k:v for k,v in r.items() if k not in ('order','tech','actual_st','actual_course','places','payout')}
+            record["boats"]=[dict(b) for b in r["boats"]]
             record.update(replay=True,closed=False,prob=p,triples=triples,methods=methods,actual_order=r['order'],actual_tech=r.get('tech'),manshu_prob=high_p)
             record["manshu_combos"]=manshu_combo.rank(high_combo_model,r,triples)
             record["actual_manshu"]=manshu_combo.label(r)
@@ -324,10 +331,18 @@ def main():
         production.manshu=manshu.fit(history)
         production.manshu_combos=manshu_combo.fit(history)
     if not ready: raise RuntimeError('学習・検証データ不足。既存公開版を保持します。')
-    payload={'version':20,'model':'LightGBM グレード・展示・万舟3連単分析','status':'ready','trained_at':dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'),'history_n':len(history),'train_n':len(train),'from':days[0],'to':days[-1],'test_from':split,'missing':missing,'history_reports':fetch_reports,'requested_days':args.days,'metrics':metrics,'replay':replay,'stats_n':sum(all(all(b.get(k) is not None for k in ('national','local','motor2','motor3')) for b in r['boats']) for r in history),'original_history_n':sum(original.has_original(r) for r in history),'preview_n':sum(complete(r) for r in history),'tech_n':sum(r.get('tech') in range(1,7) for r in history)}
+    payload={'version':21,'model':'LightGBM グレード・展示・万舟3連単分析','status':'ready','trained_at':dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'),'history_n':len(history),'train_n':len(train),'from':days[0],'to':days[-1],'test_from':split,'missing':missing,'history_reports':fetch_reports,'requested_days':args.days,'metrics':metrics,'replay':replay,'stats_n':sum(all(all(b.get(k) is not None for k in ('national','local','motor2','motor3')) for b in r['boats']) for r in history),'original_history_n':sum(original.has_original(r) for r in history),'preview_n':sum(complete(r) for r in history),'tech_n':sum(r.get('tech') in range(1,7) for r in history)}
     payload['results_csv']=frame_stats.results_csv(history)
     payload["_archive"]=insights.archive(history)
     metrics["insights"]=insights.summary(history)
+    plan=backfill.make_plan(history,today,args.days)
+    if args.reuse_model:backfill.dump(backfill.PLAN,plan)
+    db=backfill.read(backfill.DB)
+    payload['initial_progress']=backfill.progress(plan,db,time.time(),dict(attempts=0,new=0,stopped=False))
+    del plan
+    # The primary model, strict holdouts and replay were finalized before this point.
+    metrics['retro']=backfill.train_extra(history,train,test,forecasts,db)
+    del db
     payload["_screen"]=selection.fit(history)
     metrics["screen_meta"]=payload["_screen"]["meta"]
     if args.reuse_model:
