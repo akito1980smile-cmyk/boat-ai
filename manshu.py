@@ -9,17 +9,13 @@ from grade import GRADES, features as grade_features
 from stage import STAGES, stage
 from original import FIELDS, has_original, timestamp, deadline, JST
 
-THRESHOLD=10000
+from manshu_combo import THRESHOLD, label
 ROOT=Path(__file__).parent
 ODDS=ROOT/'odds-data'
 BASE=('ex','st','course','avg_st','national','local','motor2','motor3','national2','national3','local2','local3','boat2','rank','flying')
 
 def value(x):
     return float(x) if type(x) in (float,int) and math.isfinite(x) else np.nan
-
-def label(r):
-    p=r.get('payout')
-    return int(p>=THRESHOLD) if type(p) is int and 0<p<=100000000 and not r.get('invalid') else None
 
 def vector(r, original=True):
     a=[value(r.get(k)) for k in ('venue','race','day_number','distance','wind','speed','wave','air','water')]+grade_features(r)

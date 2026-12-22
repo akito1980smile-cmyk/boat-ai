@@ -1,1 +1,1 @@
-date,venue,race,combination,odds,captured_at
+date,venue,race,boat,racer_id,captured_at,lap_time,half_lap_time,turn_time,straight_time

@@ -15,3 +15,15 @@ def report(history):
                 a[0]+=1
                 for k in range(1,4): a[k]+=int(n in order[:k])
     return venues
+
+def results_csv(history):
+    lines = ['date,venue,race,first,second,third,payout']
+    seen = set()
+    for r in history:
+        key = (r['date'], r['venue'], r['race'])
+        order = r.get('order', [])
+        if key in seen or r.get('invalid') or len(order)!=3 or len(set(order))!=3 or not set(order)<=set(range(1,7)):
+            continue
+        seen.add(key)
+        lines.append(','.join(map(str, (*key, *order, r.get('payout') or ''))))
+    return '\n'.join(lines)+'\n'

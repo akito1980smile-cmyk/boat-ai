@@ -4,6 +4,7 @@ from grade import report as grade_report
 from stage import report as stage_report
 import original
 import manshu
+import manshu_combo
 import argparse, collections, datetime as dt, itertools, json, math, pathlib, re, time
 from zoneinfo import ZoneInfo
 from concurrent.futures import ThreadPoolExecutor
@@ -157,6 +158,7 @@ def publish_live(today,production,st_history,payload,fetcher,strict=False,mode='
             r['fetched_at']=report.get('fetched_at')
             if not r['closed']:
                 p,triples,methods=prob;r.update(prob=p,triples=triples,methods=methods,manshu_prob=next(high_probs))
+                r["manshu_combos"]=manshu_combo.rank(getattr(production,"manshu_combos",None),r,triples)
                 snapshot=odds.get((r["venue"],r["race"]))
                 if snapshot:r["manshu_odds"]=snapshot
                 for b in r['boats']:
@@ -165,6 +167,8 @@ def publish_live(today,production,st_history,payload,fetcher,strict=False,mode='
             cards.append(r)
     if strict and today!=dt.datetime.now(ZoneInfo('Asia/Tokyo')).date():raise RuntimeError('日付が変わったため再実行してください')
     payload=dict(payload,cards=cards,live_reports=reports,original_boatcast_enabled=original.os.environ.get('ORIGINAL_BOATCAST')=='true',update_mode=mode,updated=dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'))
+    if 'results_csv' in payload:
+        (SITE/'results.csv').write_text(payload.pop('results_csv'),encoding='utf-8-sig')
     tmp=SITE/'data.tmp';tmp.write_text(json.dumps(payload,ensure_ascii=False,separators=(',',':'),allow_nan=False),encoding='utf-8');tmp.replace(SITE/'data.json')
     print('Historical races:',payload['history_n'],'schedule:',len(cards),'mode:',mode,flush=True)
 
@@ -245,6 +249,8 @@ def main():
         metrics['rank_metrics']=rank_metrics(test,forecasts)
         high_model=manshu.fit(train); high_probs=manshu.predict(high_model,test)
         metrics['manshu']=manshu.report(high_model,train,test,high_probs,forecasts)
+        high_combo_model=manshu_combo.fit(train)
+        metrics['manshu_combos']=manshu_combo.report(high_combo_model,test,forecasts)
         metrics['grades']=grade_report(test,forecasts)
         metrics['venue_frames']=frame_stats.report(history)
         metrics['stage_analysis']=stage_report(test,forecasts)
@@ -290,14 +296,18 @@ def main():
             p,triples,methods=forecast
             record={k:v for k,v in r.items() if k not in ('order','tech','actual_st','actual_course','payout')}
             record.update(replay=True,closed=False,prob=p,triples=triples,methods=methods,actual_order=r['order'],actual_tech=r.get('tech'),manshu_prob=high_p)
+            record["manshu_combos"]=manshu_combo.rank(high_combo_model,r,triples)
+            record["actual_manshu"]=manshu_combo.label(r)
             replay.append(record)
     model=Model().fit(history) if ready else None
     production=None
     if ready:
         X,state,ordered=matrix(history); production=ScenarioAI(X,state,ordered); del X
         production.manshu=manshu.fit(history)
+        production.manshu_combos=manshu_combo.fit(history)
     if not ready: raise RuntimeError('学習・検証データ不足。既存公開版を保持します。')
-    payload={'version':15,'model':'LightGBM グレード・展示・万舟発生分析','status':'ready','trained_at':dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'),'history_n':len(history),'train_n':len(train),'from':days[0],'to':days[-1],'test_from':split,'missing':missing,'history_reports':fetch_reports,'requested_days':args.days,'metrics':metrics,'replay':replay,'stats_n':sum(all(all(b.get(k) is not None for k in ('national','local','motor2','motor3')) for b in r['boats']) for r in history),'original_history_n':sum(original.has_original(r) for r in history),'preview_n':sum(complete(r) for r in history),'tech_n':sum(r.get('tech') in range(1,7) for r in history)}
+    payload={'version':17,'model':'LightGBM グレード・展示・万舟3連単分析','status':'ready','trained_at':dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'),'history_n':len(history),'train_n':len(train),'from':days[0],'to':days[-1],'test_from':split,'missing':missing,'history_reports':fetch_reports,'requested_days':args.days,'metrics':metrics,'replay':replay,'stats_n':sum(all(all(b.get(k) is not None for k in ('national','local','motor2','motor3')) for b in r['boats']) for r in history),'original_history_n':sum(original.has_original(r) for r in history),'preview_n':sum(complete(r) for r in history),'tech_n':sum(r.get('tech') in range(1,7) for r in history)}
+    payload['results_csv']=frame_stats.results_csv(history)
     if args.reuse_model:
         model_store.save(model_path,today,args.days,production,dict(model.st_history),payload)
         (model_path.parent/'trained.flag').write_text('trained',encoding='utf-8')
