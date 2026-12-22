@@ -1,4 +1,4 @@
-name: 競艇AI データ更新・公開 v15
+name: 競艇AI データ更新・公開 v17
 on:
   push:
     branches: [main]
@@ -36,16 +36,16 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
-      - name: Verify v15 source files
+      - name: Verify v17 source files
         run: |
           python - <<'PY'
           from pathlib import Path
-          checks={'site/index.html':'BOAT AI / V15','site/app.js':'v15 高速更新LightGBM','site/sw.js':'boat-ai-shell-v15','build.py':"'version':15"}
+          checks={'site/index.html':'BOAT AI / V17','site/app.js':'v17 高速更新LightGBM','site/sw.js':'boat-ai-shell-v17','build.py':"'version':17"}
           for name,marker in checks.items():
-              if not Path(name).is_file() or marker not in Path(name).read_text(encoding='utf-8'):raise SystemExit(f'{name}: v15 marker missing')
-          for name in ('model_store.py','tests/test_v9.py','source.py','grade.py','stage.py','original.py','original_boatcast.php','manshu.py','tests/test_manshu.py','frame_stats.py','tests/test_frame_stats.py'):
+              if not Path(name).is_file() or marker not in Path(name).read_text(encoding='utf-8'):raise SystemExit(f'{name}: v17 marker missing')
+          for name in ('model_store.py','tests/test_v9.py','source.py','grade.py','stage.py','original.py','original_boatcast.php','manshu.py','tests/test_manshu.py','manshu_combo.py','tests/test_manshu_combo.py','frame_stats.py','tests/test_frame_stats.py'):
               if not Path(name).is_file():raise SystemExit(f'{name}: missing')
-          print('OK v15 source files')
+          print('OK v17 source files')
           PY
       - run: python -m pip install -r requirements.txt
       - name: Cache date (JST)
@@ -56,9 +56,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: model-cache/daily.json.gz
-          key: boat-model-v15-${{ hashFiles('*.py', 'requirements.txt') }}-${{ steps.date.outputs.day }}-${{ env.DAYS }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: boat-model-v17-${{ hashFiles('*.py', 'requirements.txt') }}-${{ steps.date.outputs.day }}-${{ env.DAYS }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            boat-model-v15-${{ hashFiles('*.py', 'requirements.txt') }}-${{ steps.date.outputs.day }}-${{ env.DAYS }}-
+            boat-model-v17-${{ hashFiles('*.py', 'requirements.txt') }}-${{ steps.date.outputs.day }}-${{ env.DAYS }}-
       - name: Restore original exhibition archive
         uses: actions/cache/restore@v4
         with:
@@ -93,8 +93,10 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: cache
-          key: boat-data-v15-${{ steps.date.outputs.day }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: boat-data-v17-${{ steps.date.outputs.day }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
+            boat-data-v17-
+            boat-data-v16-
             boat-data-v15-
             boat-data-v14-
             boat-data-v13-
@@ -118,34 +120,35 @@ jobs:
         with:
           path: original-cache
           key: boat-original-${{ steps.date.outputs.day }}-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Verify v15 publication
+      - name: Verify v17 publication
         run: |
           python - <<'PY'
           import json
           from pathlib import Path
           p=json.loads(Path('site/data.json').read_text(encoding='utf-8'))
-          assert p['version']==15 and p['status']=='ready' and p['trained_at'] and p['updated']
+          assert Path('site/results.csv').stat().st_size>55 and Path('site/analysis.html').exists()
+          assert p['version']==17 and p['status']=='ready' and p['trained_at'] and p['updated']
           assert p['update_mode'] in ('trained','reused') and len(p['live_reports'])==2
           assert len(p['metrics']['conditional_compare'])==3 and len(p['metrics']['scenario_compare'])==2
           assert len(p['metrics']['grades'])==7 and len(p['metrics']['stage_analysis'])==7 and len(p['metrics']['v12_compare'])==2 and 'original_analysis' in p['metrics']
-          assert 'manshu' in p['metrics']
+          assert 'manshu' in p['metrics'] and 'manshu_combos' in p['metrics']
           assert len(p['metrics']['venue_frames'])==24
           assert p['live_reports'][0]['state']!='error'
-          assert 'BOAT AI / V15' in Path('site/index.html').read_text(encoding='utf-8')
-          print('OK v15 publication:',p['update_mode'],p['history_n'],len(p['cards']))
+          assert 'BOAT AI / V17' in Path('site/index.html').read_text(encoding='utf-8')
+          print('OK v17 publication:',p['update_mode'],p['history_n'],len(p['cards']))
           PY
       - name: Save daily model
         if: ${{ !cancelled() && hashFiles('model-cache/daily.json.gz') != '' && hashFiles('model-cache/trained.flag') != '' }}
         uses: actions/cache/save@v4
         with:
           path: model-cache/daily.json.gz
-          key: boat-model-v15-${{ hashFiles('*.py', 'requirements.txt') }}-${{ steps.date.outputs.day }}-${{ env.DAYS }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: boat-model-v17-${{ hashFiles('*.py', 'requirements.txt') }}-${{ steps.date.outputs.day }}-${{ env.DAYS }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Save historical data
         if: ${{ !cancelled() && hashFiles('model-cache/trained.flag') != '' && hashFiles('cache/**') != '' }}
         uses: actions/cache/save@v4
         with:
           path: cache
-          key: boat-data-v15-${{ steps.date.outputs.day }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: boat-data-v17-${{ steps.date.outputs.day }}-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
