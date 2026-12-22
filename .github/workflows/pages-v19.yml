@@ -1,0 +1,170 @@
+name: 競艇AI データ更新・公開 v19
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      days:
+        description: 過去データ日数（14〜730）
+        default: '730'
+        required: true
+      force_train:
+        description: 学習済みモデルを無視して再学習
+        type: boolean
+        default: false
+  schedule:
+    - cron: '*/5 0-13,23 * * *'
+    - cron: '35 21 * * *'
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: boat-pages
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      DAYS: ${{ inputs.days || '730' }}
+      FORCE: ${{ inputs.force_train || false }}
+      ORIGINAL_BOATCAST: ${{ vars.ORIGINAL_BOATCAST || 'false' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Verify v19 source files
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          checks={'site/index.html':'BOAT AI / V19','site/app.js':'v19 高速更新LightGBM','site/sw.js':'boat-ai-shell-v19','build.py':"'version':19"}
+          for name,marker in checks.items():
+              if not Path(name).is_file() or marker not in Path(name).read_text(encoding='utf-8'):raise SystemExit(f'{name}: v19 marker missing')
+          for name in ('model_store.py','tests/test_v9.py','source.py','grade.py','stage.py','original.py','original_boatcast.php','manshu.py','tests/test_manshu.py','manshu_combo.py','tests/test_manshu_combo.py', 'insights.py','selection.py','tests/test_selection.py','tests/test_insights.py','frame_stats.py','tests/test_frame_stats.py'):
+              if not Path(name).is_file():raise SystemExit(f'{name}: missing')
+          print('OK v19 source files')
+          PY
+      - run: python -m pip install -r requirements.txt
+      - name: Cache date (JST)
+        id: date
+        run: echo "day=$(TZ=Asia/Tokyo date +%F)" >> "$GITHUB_OUTPUT"
+      - name: Restore daily model
+        id: model
+        uses: actions/cache/restore@v4
+        with:
+          path: model-cache/daily.json.gz
+          key: boat-model-v19-${{ hashFiles('*.py', 'requirements.txt') }}-${{ steps.date.outputs.day }}-${{ env.DAYS }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            boat-model-v19-${{ hashFiles('*.py', 'requirements.txt') }}-${{ steps.date.outputs.day }}-${{ env.DAYS }}-
+      - name: Restore original exhibition archive
+        uses: actions/cache/restore@v4
+        with:
+          path: original-cache
+          key: boat-original-${{ steps.date.outputs.day }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            boat-original-
+      - name: Prepare PHP for BOATCAST (optional)
+        if: env.ORIGINAL_BOATCAST == 'true'
+        continue-on-error: true
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          tools: composer:v2
+          coverage: none
+      - name: Install original exhibition adapter (optional)
+        if: env.ORIGINAL_BOATCAST == 'true'
+        continue-on-error: true
+        run: composer require boatrace/scraper-boatcast:0.3.0 --no-interaction --no-progress --no-scripts --no-plugins
+      - name: Check restored model
+        id: check
+        run: |
+          if [ "$FORCE" = true ] || [ ! -s model-cache/daily.json.gz ]; then
+            echo 'train=true' >> "$GITHUB_OUTPUT"
+          elif python -c "import model_store,datetime; from zoneinfo import ZoneInfo; import os; model_store.load('model-cache/daily.json.gz',datetime.datetime.now(ZoneInfo('Asia/Tokyo')).date(),int(os.environ['DAYS']))"; then
+            echo 'train=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'train=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Restore historical data (training only)
+        if: steps.check.outputs.train == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: cache
+          key: boat-data-v19-${{ steps.date.outputs.day }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            boat-data-v19-
+            boat-data-v18-
+            boat-data-v17-
+            boat-data-v16-
+            boat-data-v15-
+            boat-data-v14-
+            boat-data-v13-
+            boat-data-v12-
+      - name: Unit tests (training only)
+        if: steps.check.outputs.train == 'true'
+        run: python -m unittest discover -s tests
+      - name: Train once or refresh live data
+        id: update
+        run: |
+          rm -f model-cache/trained.flag
+          if [ "$FORCE" = true ] || [ '${{ steps.check.outputs.train }}' = true ]; then
+            python build.py --days "$DAYS" --reuse-model --force-train
+          else
+            python build.py --days "$DAYS" --reuse-model
+          fi
+          if [ -f model-cache/trained.flag ]; then echo 'trained=true' >> "$GITHUB_OUTPUT"; fi
+      - name: Save original exhibition archive
+        if: ${{ !cancelled() && hashFiles('original-cache/*.json') != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: original-cache
+          key: boat-original-${{ steps.date.outputs.day }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Verify v19 publication
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          p=json.loads(Path('site/data.json').read_text(encoding='utf-8'))
+          assert Path('site/results.csv').stat().st_size>55 and Path('site/analysis.html').exists()
+          assert p['version']==19 and p['status']=='ready' and p['trained_at'] and p['updated']
+          assert p['update_mode'] in ('trained','reused') and len(p['live_reports'])==2
+          assert len(p['metrics']['conditional_compare'])==3 and len(p['metrics']['scenario_compare'])==2
+          assert len(p['metrics']['grades'])==7 and len(p['metrics']['stage_analysis'])==7 and len(p['metrics']['v12_compare'])==2 and 'original_analysis' in p['metrics']
+          assert 'manshu' in p['metrics'] and 'manshu_combos' in p['metrics']
+          assert len(p['metrics']['venue_frames'])==24
+          assert p['metrics']['insights']['venues'] and p['metrics']['holdout']['total'] and '_archive' not in p
+          assert all('near' in r for r in p['cards'] if not r['closed'])
+          assert p['metrics']['screens'] and '_screen' not in p and all('screen' in r for r in p['cards'] if not r['closed'])
+          assert p['live_reports'][0]['state']!='error'
+          assert 'BOAT AI / V19' in Path('site/index.html').read_text(encoding='utf-8')
+          print('OK v19 publication:',p['update_mode'],p['history_n'],len(p['cards']))
+          PY
+      - name: Save daily model
+        if: ${{ !cancelled() && hashFiles('model-cache/daily.json.gz') != '' && hashFiles('model-cache/trained.flag') != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: model-cache/daily.json.gz
+          key: boat-model-v19-${{ hashFiles('*.py', 'requirements.txt') }}-${{ steps.date.outputs.day }}-${{ env.DAYS }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Save historical data
+        if: ${{ !cancelled() && hashFiles('model-cache/trained.flag') != '' && hashFiles('cache/**') != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: cache
+          key: boat-data-v19-${{ steps.date.outputs.day }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish
+        id: deployment
+        uses: actions/deploy-pages@v4
