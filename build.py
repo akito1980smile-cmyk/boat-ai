@@ -1,6 +1,7 @@
 """Build a mobile static race analysis app from official daily archives."""
 import selection
 import backfill
+import capture
 import insights
 import frame_stats
 from grade import report as grade_report
@@ -143,10 +144,18 @@ def evaluate(model, races, probabilities=None, forecasts=None):
 
 def publish_live(today,production,st_history,payload,fetcher,strict=False,mode='trained'):
     cards=[]; reports=[]
+    checks=backfill.read(capture.LOG)
+    local_log=original.CACHE/'checks'/f'{today}.json'
+    for k,item in backfill.read(local_log).items():
+        if item['at']>checks.get(k,{}).get('at',''):checks[k]=item
     engine=insights.Neighbors(payload.get("_archive",{}))
     for day in (today,today+dt.timedelta(days=1)):
         batch,report=fetcher(day);reports.append(dict(date=str(day),**report))
         original.collect(day,batch)
+        if day==today:
+            capture.record(batch,checks)
+            capture.annotate(batch,checks,backfill.read(capture.POST))
+            if strict and checks:backfill.dump(local_log,{k:v for k,v in checks.items() if k[:10]==str(day)})
         if strict and day==today and report['state']=='error':
             raise RuntimeError('当日番組表の取得失敗。前回公開版を保持します: '+str(report.get('error')))
         cutoff=dt.datetime.now(ZoneInfo('Asia/Tokyo')).strftime('%Y-%m-%d %H:%M:%S')
@@ -338,13 +347,15 @@ def main():
     plan=backfill.make_plan(history,today,args.days)
     if args.reuse_model:backfill.dump(backfill.PLAN,plan)
     db=backfill.read(backfill.DB)
+    capture.merge_post(db,plan)
     payload['initial_progress']=backfill.progress(plan,db,time.time(),dict(attempts=0,new=0,stopped=False))
     del plan
     # The primary model, strict holdouts and replay were finalized before this point.
-    metrics['retro']=backfill.train_extra(history,train,test,forecasts,db)
-    del db
     payload["_screen"]=selection.fit(history)
     metrics["screen_meta"]=payload["_screen"]["meta"]
+    # Auxiliary analysis is the only pass allowed to attach post-event values.
+    metrics['retro']=backfill.train_extra(history,train,test,forecasts,db)
+    del db
     if args.reuse_model:
         model_store.save(model_path,today,args.days,production,dict(model.st_history),payload)
         (model_path.parent/'trained.flag').write_text('trained',encoding='utf-8')

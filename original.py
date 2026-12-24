@@ -175,6 +175,7 @@ def collect(day,rows):
             except OSError as exc:
                 if isinstance(exc,FileNotFoundError) and exc.filename=='php':state='adapter'
                 else:raise
+            r['attempt_at']=datetime.now(JST).isoformat(timespec='seconds')
             print('Original',day,r['venue'],r['race'],state,flush=True)
             time.sleep(1)
         r['original_status']=state

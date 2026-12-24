@@ -1,0 +1,44 @@
+name: 競艇AI 展示収集 v21.2
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: '2-57/5 0-13,23 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: boat-exhibition
+  cancel-in-progress: false
+jobs:
+  capture:
+    if: vars.ORIGINAL_BOATCAST != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      ORIGINAL_BOATCAST: 'true'
+      HISTORY_ENABLED: ${{ vars.HISTORY_ENABLED || 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          tools: composer:v2
+          coverage: none
+      - run: composer require boatrace/scraper-boatcast:0.3.0 --no-interaction --no-progress --no-scripts --no-plugins
+      - uses: actions/cache/restore@v4
+        with:
+          path: capture-store
+          key: boat-exhibit-212-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            boat-exhibit-212-
+      - run: python -m unittest discover -s tests -p 'test_capture212.py'
+      - run: python capture.py
+      - uses: actions/cache/save@v4
+        if: ${{ !cancelled() && hashFiles('capture-store/attempts.json') != '' }}
+        with:
+          path: capture-store
+          key: boat-exhibit-212-${{ github.run_id }}-${{ github.run_attempt }}

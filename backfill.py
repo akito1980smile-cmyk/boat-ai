@@ -162,5 +162,8 @@ if __name__=='__main__':
     else:
         if o.mode()!='enabled':raise RuntimeError('BOATCAST adapter unavailable')
         db=read(DB)
+        import capture
+        capture.merge_post(db,plan)
+        if db:dump(DB,db)
         summary=batch(plan,db,min(180,max(1,int(os.getenv('BATCH_SIZE','90')))))
         print(summary['run'],summary['errors'],flush=True)

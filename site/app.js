@@ -35,7 +35,7 @@ const t=node('table'),h=node('tr');['艇','展示秒','一周','半周','回り�
 function previewMetrics(){const r=$('previewmetrics');r.replaceChildren();const m=data.metrics?.preview;if(!m){r.append(node('p','未検証','muted'));return}const t=node('table');for(const row of [['直前情報が揃う検証件数',m.n],['1着的中率（直前あり）',fmt(m.winner_with)],['1着的中率（直前なし）',fmt(m.winner_without)],['対数損失（直前あり）',Number.isFinite(m.with)?m.with.toFixed(3):'—'],['対数損失（直前なし）',Number.isFinite(m.without)?m.without.toFixed(3):'—'],['決まり手検証件数',m.tech_n],['実際の勝者を条件とした決まり手的中率',fmt(m.tech_acc)]]){const tr=node('tr');row.forEach(x=>tr.append(node('td',String(x))));t.append(tr)}r.append(t)}
 function upsetMetrics(m){const root=$('upsetmetrics');root.replaceChildren();if(!m){root.append(node('p','v8の学習・検証後に表示します。','muted'));return}const g=node('div',undefined,'kpis');for(const [k,v] of [['1号艇敗戦レース数',String(m.n)],['実際の敗戦率',fmt(m.observed)],['平均予測敗戦率',fmt(m.predicted_mean)],['敗戦確率 Brier',Number.isFinite(m.brier)?m.brier.toFixed(3):'—'],['代替勝者の的中率',fmt(m.winner)],['1号艇着順区分の的中率',fmt(m.one_rank)]]){const c=node('div',undefined,'kpi');c.append(node('small',k),node('b',v));g.append(c)}root.append(g)}
 function metrics(){const m=data.metrics;upsetMetrics(m?.upset);$('metrics').replaceChildren();$('venues').replaceChildren();if(!m){$('metrics').append(node('p','学習・検証に必要な実データがまだありません。','muted'));$('split').textContent='未計測';return}const grid=node('div',undefined,'kpis');for(const [k,v] of [['検証レース数',m.n.toLocaleString()],['1着的中率',fmt(m.winner)],['1号艇固定の1着的中率',fmt(m.baseline)],['3連単1点的中率',fmt(m.triple)],['3連単3点的中率',fmt(m.top3)],['3連単1点回収率',fmt(m.roi)],['払戻確認レース',String(m.roi_n)],['1着対数損失',m.logloss.toFixed(3)]]){const c=node('div',undefined,'kpi');c.append(node('small',k),node('b',v));grid.append(c)}$('metrics').append(grid);$('split').textContent=`学習期間：${data.from} 〜 ${data.test_from}の前日（${data.train_n.toLocaleString()}レース）。検証期間：${data.test_from} 〜 ${data.to}。検証時は未来の結果を学習に使用せず、公開予測用には取得済み全期間を再学習。回収率は払戻確認済みレースの最上位1点に各100円を仮定した過去検証です。`;const t=node('table'),head=node('tr');['場','件数','1着','3連単1点'].forEach(s=>head.append(node('th',s)));t.append(head);for(const v of m.by_venue){const tr=node('tr');[names[v.venue-1],v.n,fmt(v.winner),fmt(v.triple)].forEach(s=>tr.append(node('td',String(s))));t.append(tr)}$('venues').append(t)}
-async function load(){ $('reload').disabled=true;try{const r=await fetch('./data.json?ts='+Date.now(),{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);data=await r.json();if(data.status==='ready'&&data.version!==21)throw Error('旧版データ：再公開が必要です');if(!Array.isArray(data.cards))throw Error('データ形式が不正です');$('status').textContent=data.status==='ready'?`学習済み ${data.version===21?"v21.1 高速更新LightGBM・万舟3連単予想":data.version===8?"v8 展開連動LightGBM":data.version===7?"v7 条件付きLightGBM":data.version===6?"v6 着順別LightGBM":data.version===5?"v5 LightGBM":"旧モデル"} • ${data.history_n.toLocaleString()}レース / 展示・風完備 ${data.preview_n||0} / 決まり手 ${data.tech_n||0} / 番組表 ${data.cards.length}レース`:data.status==='uninitialized'?'初回データ更新前です。GitHub Actionsでデータ更新を実行してください。':'学習データ不足：実際の予想確率はまだ表示できません。';$('coverage').textContent=data.updated?`更新：${data.updated.slice(0,19).replace('T',' ')} JST　対象：${data.from||'—'} 〜 ${data.to||'—'}　取得なしの日：${data.missing.length}/${data.requested_days}`:'架空データや架空の的中率は表示しません。';if(!data.cards.some(r=>!r.closed&&Date.parse(r.closed_at.replace(' ','T')+'+09:00')>Date.now())&&data.replay?.length){$('mode').value='replay'}dates();metrics();previewMetrics();extraMetrics();modelMetrics();scenarioMetrics();gradeMetrics();stageMetrics();originalMetrics();manshuMetrics();manshuComboMetrics();venueFrameMetrics();freshness()}catch(e){$('status').textContent='読み込み失敗：'+e.message+'。公開URLまたはデータ更新を確認してください。';if(!data){for(const id of ['date','venue','race'])options(id,[],String)}}finally{$('reload').disabled=false}}
+async function load(){ $('reload').disabled=true;try{const r=await fetch('./data.json?ts='+Date.now(),{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);data=await r.json();if(data.status==='ready'&&data.version!==21)throw Error('旧版データ：再公開が必要です');if(!Array.isArray(data.cards))throw Error('データ形式が不正です');$('status').textContent=data.status==='ready'?`学習済み ${data.version===21?"v21.2 高速更新LightGBM・万舟3連単予想":data.version===8?"v8 展開連動LightGBM":data.version===7?"v7 条件付きLightGBM":data.version===6?"v6 着順別LightGBM":data.version===5?"v5 LightGBM":"旧モデル"} • ${data.history_n.toLocaleString()}レース / 展示・風完備 ${data.preview_n||0} / 決まり手 ${data.tech_n||0} / 番組表 ${data.cards.length}レース`:data.status==='uninitialized'?'初回データ更新前です。GitHub Actionsでデータ更新を実行してください。':'学習データ不足：実際の予想確率はまだ表示できません。';$('coverage').textContent=data.updated?`更新：${data.updated.slice(0,19).replace('T',' ')} JST　対象：${data.from||'—'} 〜 ${data.to||'—'}　取得なしの日：${data.missing.length}/${data.requested_days}`:'架空データや架空の的中率は表示しません。';if(!data.cards.some(r=>!r.closed&&Date.parse(r.closed_at.replace(' ','T')+'+09:00')>Date.now())&&data.replay?.length){$('mode').value='replay'}dates();metrics();previewMetrics();extraMetrics();modelMetrics();scenarioMetrics();gradeMetrics();stageMetrics();originalMetrics();manshuMetrics();manshuComboMetrics();venueFrameMetrics();freshness()}catch(e){$('status').textContent='読み込み失敗：'+e.message+'。公開URLまたはデータ更新を確認してください。';if(!data){for(const id of ['date','venue','race'])options(id,[],String)}}finally{$('reload').disabled=false}}
 $('mode').onchange=dates;$('date').onchange=venues;$('venue').onchange=races;$('race').onchange=renderRace;$('reload').onclick=load;$('toggle').onclick=()=>{all=!all;renderCombos()};for(const [id,other,panel,hide] of [['predtab','testtab','pred','test'],['testtab','predtab','test','pred']])$(id).onclick=()=>{$(id).setAttribute('aria-pressed','true');$(other).setAttribute('aria-pressed','false');$(panel).classList.remove('hide');$(hide).classList.add('hide')};load();if('serviceWorker'in navigator&&location.protocol==='https:')navigator.serviceWorker.register('./sw.js').catch(()=>{});
 
 setInterval(()=>{if(selected?.closed_at&&!selected.replay&&!selected.closed&&Date.now()>=Date.parse(selected.closed_at.replace(" ","T")+"+09:00"))renderRace()},15000);
@@ -324,7 +324,7 @@ function compare19(){
  update()
  const meta=m.screen_meta
  const weights=details19(root,'オリジナル展示の学習状況')
- note19(weights,'現行補助モデル（後日取得分を含む）。全艇の計測が揃い差があるレースが項目別に100件以上なら、全国の1着予測誤差を小さくする係数を学習。入力は各艇の秒数とレース平均との差を0.15秒単位に換算。')
+ note19(weights,'予想用の補助モデル（締切前のみ）。全艇の計測が揃い差があるレースが項目別に100件以上なら、全国の1着予測誤差を小さくする係数を学習。入力は各艇の秒数とレース平均との差を0.15秒単位に換算。')
  addTable(weights,['項目','有効レース','係数'],['一周','半周','回り足','直線'].map((label,i)=>[label,meta.counts[i],meta.counts[i]>=100?meta.weights[i].toFixed(3):'データ不足']))
 }
 setInterval(()=>{
@@ -370,16 +370,35 @@ function showCollection(){
  note19(el,c.today+'　当日番組 '+total(c.live,'n')+'件 ／ 一部以上 '+total(c.live,'any')+'件 ／ 場別の予定項目完備 '+total(c.live,'full')+'件')
  note19(el,'学習対象期間 '+data.from+' 〜 '+data.to+' ｜ 独自展示あり '+total(m.original_history,'any')+'件。今日の記録は次回以降の学習に反映。')
  const meta=m.screen_meta
- addTable(el,['項目','締切前完備','後日分込有効','補助係数'],titles.map((t,i)=>[t,m.original_history.reduce((s,v)=>s+v.fields[i],0),meta.counts[i],meta.counts[i]>=100?meta.weights[i].toFixed(3):'あと'+(100-meta.counts[i])+'件']))
- note19(el,'学習有効件数・補助係数は後日取得分も含みます。全艇が揃いタイム差のあるレースが各100件以上で係数を学習。半周は桐生で計測。住之江は直線なし、江戸川は独自展示なし。')
+ addTable(el,['項目','締切前完備','締切前有効','補助係数'],titles.map((t,i)=>[t,m.original_history.reduce((s,v)=>s+v.fields[i],0),meta.counts[i],meta.counts[i]>=100?meta.weights[i].toFixed(3):'あと'+(100-meta.counts[i])+'件']))
+ note19(el,'予想用の係数は締切前の記録だけで学習します。全艇が揃いタイム差のあるレースが各100件以上で係数を学習。半周は桐生で計測。住之江は直線なし、江戸川は独自展示なし。')
  const log=detail(el,'本日の取得状況・欠損理由')
  const today=data.cards.filter(x=>x.date===c.today)
  const tally={}
  today.forEach(x=>{const k=status[x.original_status]||'不明';tally[k]=(tally[k]||0)+1})
  if(today.length)addTable(log,['最新状態','レース数'],Object.entries(tally))
  else note19(log,'当日番組がありません。')
- const issues=today.filter(x=>!['complete','early','unsupported'].includes(x.original_status))
- if(issues.length)addTable(log,['場・R','状態'],issues.map(x=>[names[x.venue-1]+x.race+'R',status[x.original_status]||'不明']))
+ const last=x=>x.boats.map(b=>b.original_at).filter(Boolean).sort().pop()
+ const time=x=>x?jst(x):'—'
+ const why=x=>{
+  if(x.original_status!=='closed')return status[x.original_status]||'不明'
+  if(last(x))return '締切済み・一部取得'
+  return x.last_reason?'締切済み・'+(status[x.last_reason]||'原因不明'):'締切済み・照会記録なし'
+ }
+ const rates=detail(el,'競艇場別　締切前の取得成功率')
+ note19(rates,'締切済みの有効レースのうち、場ごとの予定項目が全艇揃った割合です。提供対象外と締切不明は除外。時刻は日本時間です。')
+ const rateRows=names.map((name,i)=>{
+  const all=today.filter(x=>x.venue===i+1)
+  const ended=all.filter(x=>x.closed&&!x.invalid&&c.live[i].expected.some(Boolean)&&Number.isFinite(Date.parse(x.closed_at.replace(' ','T'))))
+  const n=ended.length,ok=ended.filter(x=>x.original_status==='complete').length
+  return [name,n,ok,n?(100*ok/n).toFixed(1)+'%':'—',time(all.map(last).filter(Boolean).sort().pop())]
+ })
+ addTable(rates,['場','締切済','完備','成功率','最終取得'],rateRows)
+ if(today.length){
+  note19(log,'照会記録なしは、締切前の試行履歴が残っていないレースです。補完は予想・成功率に含めません。')
+  const post=x=>x.post_state?((x.post_state==='done'?'完備':x.post_state==='partial'?'一部':status[x.post_state]||'未取得')+' '+time((x.post_saved||x.post_checked)*1000)):'—'
+  addTable(log,['場・R','締切前の状態','最終照会','最終取得','締切後の補完'],today.map(x=>[names[x.venue-1]+x.race+'R',why(x),time(x.last_check),time(last(x)),post(x)]))
+ }
  for(const [title,rows] of [['24場別　今日の記録',c.live],['24場別　過去の記録',m.original_history]]){
   const d=detail(el,title)
   note19(d,'各項目は6艇揃ったレース数。対象外は —、計測値があれば対象外でも表示。')
@@ -425,8 +444,8 @@ function showRetro(){
  note19(byPlace,'未完備は30分後、次は6時間後から再試行。初回を含め最大3回。毎回の処理数には上限があります。')
  const fields=['lap_time','half_lap_time','turn_time','straight_time']
  el.append(node('h3','後日取得分の学習状況'))
- addTable(el,['項目','収集済み','学習に追加','合計有効'],['一周','半周','回り足','直線'].map((label,i)=>[label,p.counts[fields[i]]||0,m.fields[fields[i]]||0,data.metrics.screen_meta.counts[i]]))
- note19(el,'収集済みは6艇分の記録。再学習時に締切前の計測がない項目だけ追加します。合計有効は締切前分と後日分のうち、全艇が揃い差のある件数。各100件から補助係数を学習します。')
+ addTable(el,['項目','収集済み','参考分析に追加','締切前有効'],['一周','半周','回り足','直線'].map((label,i)=>[label,p.counts[fields[i]]||0,m.fields[fields[i]]||0,data.metrics.screen_meta.counts[i]]))
+ note19(el,'収集済みは6艇分の記録。再学習時に締切前の計測がない項目だけ追加します。締切後の記録は参考分析専用です。締切前有効は予想用の全艇が揃い差のある件数です。')
  const g=m.groups
  el.append(node('h3','参考検証　補助モデルへの展示の効果'))
  note19(el,'後日取得分の追加レース　学習 '+m.train+'件 ／ 検証 '+m.test+'件。'+data.test_from+' 〜 '+data.to+' の検証期間は学習から除外。')
