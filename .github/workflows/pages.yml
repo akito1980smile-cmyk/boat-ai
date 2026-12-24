@@ -1,4 +1,4 @@
-name: 競艇AI データ更新・公開 v21
+name: 競艇AI データ更新・公開 v21.1
 on:
   push:
     branches: [main]
@@ -48,7 +48,7 @@ jobs:
         run: |
           python - <<'PY'
           from pathlib import Path
-          checks={'site/index.html':'BOAT AI / V21','site/app.js':'v21 高速更新LightGBM','site/sw.js':'boat-ai-shell-v21','build.py':"'version':21"}
+          checks={'site/index.html':'BOAT AI / V21','site/app.js':'v21.1 高速更新LightGBM','site/sw.js':'boat-ai-shell-v21','build.py':"'version':21"}
           for name,marker in checks.items():
               if not Path(name).is_file() or marker not in Path(name).read_text(encoding='utf-8'):raise SystemExit(f'{name}: v21 marker missing')
           for name in ('backfill.py','tests/test_backfill.py','model_store.py','tests/test_v9.py','source.py','grade.py','stage.py','original.py','original_boatcast.php','manshu.py','tests/test_manshu.py','manshu_combo.py','tests/test_manshu_combo.py', 'insights.py','selection.py','tests/test_selection.py','tests/test_insights.py','frame_stats.py','tests/test_frame_stats.py'):
@@ -112,6 +112,7 @@ jobs:
           key: retro-v21-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             retro-v21-
+            retro-seed-v21-
       - name: Find last backup when cache is empty
         id: rescue
         if: hashFiles('history-store/observations.json.gz') == ''
@@ -138,6 +139,10 @@ jobs:
           else
             echo 'train=true' >> "$GITHUB_OUTPUT"
           fi
+      - name: Check imminent exhibitions before training or refresh
+        if: env.ORIGINAL_BOATCAST == 'true'
+        continue-on-error: true
+        run: python scripts/capture211.py "${{ steps.check.outputs.train }}"
       - name: Restore historical data (training only)
         if: steps.check.outputs.train == 'true'
         uses: actions/cache/restore@v4
@@ -186,6 +191,28 @@ jobs:
         with:
           path: original-cache
           key: boat-original-${{ steps.date.outputs.day }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Load collection plan for first batch on model reuse
+        if: env.HISTORY_ENABLED == 'true' && env.ORIGINAL_BOATCAST == 'true' && steps.update.outputs.trained != 'true' && hashFiles('history-store/observations.json.gz') == ''
+        uses: actions/cache/restore@v4
+        with:
+          path: history-plan
+          key: retro-plan-v21-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            retro-plan-v21-
+      - name: Collect first historical exhibitions
+        id: seed
+        if: env.HISTORY_ENABLED == 'true' && env.ORIGINAL_BOATCAST == 'true' && hashFiles('history-store/observations.json.gz') == ''
+        continue-on-error: true
+        env:
+          BATCH_SIZE: ${{ vars.HISTORY_BATCH || '90' }}
+        run: python scripts/capture211.py seed
+      # A regular history run always takes precedence over this fallback.
+      - name: Save initial measurements
+        if: steps.seed.outcome == 'success' && hashFiles('history-store/observations.json.gz') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: history-store
+          key: retro-seed-v21-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Verify v21 publication
         run: |
           python - <<'PY'
@@ -267,6 +294,7 @@ jobs:
           key: retro-v21-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             retro-v21-
+            retro-seed-v21-
       - name: Find last backup when cache is empty
         id: rescue
         if: hashFiles('history-store/observations.json.gz') == ''
