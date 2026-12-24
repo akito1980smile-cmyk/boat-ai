@@ -1,0 +1,317 @@
+name: 競艇AI データ更新・公開 v21
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      days:
+        description: 過去データ日数（14〜730）
+        default: '730'
+        required: true
+      history_only:
+        description: 過去展示を1回分だけ収集（通常の更新は行わない）
+        type: boolean
+        default: false
+      force_train:
+        description: 学習済みモデルを無視して再学習
+        type: boolean
+        default: false
+  schedule:
+    - cron: '7,37 * * * *'
+    - cron: '*/5 0-13,23 * * *'
+    - cron: '35 21 * * *'
+permissions:
+  actions: read
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: ${{ (github.event.schedule == '7,37 * * * *' || inputs.history_only) && 'boat-history' || 'boat-pages' }}
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.event.schedule != '7,37 * * * *' && !inputs.history_only
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      HISTORY_ENABLED: ${{ vars.HISTORY_ENABLED || 'true' }}
+      DAYS: ${{ inputs.days || '730' }}
+      FORCE: ${{ inputs.force_train || false }}
+      ORIGINAL_BOATCAST: ${{ vars.ORIGINAL_BOATCAST || 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Verify v21 source files
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          checks={'site/index.html':'BOAT AI / V21','site/app.js':'v21 高速更新LightGBM','site/sw.js':'boat-ai-shell-v21','build.py':"'version':21"}
+          for name,marker in checks.items():
+              if not Path(name).is_file() or marker not in Path(name).read_text(encoding='utf-8'):raise SystemExit(f'{name}: v21 marker missing')
+          for name in ('backfill.py','tests/test_backfill.py','model_store.py','tests/test_v9.py','source.py','grade.py','stage.py','original.py','original_boatcast.php','manshu.py','tests/test_manshu.py','manshu_combo.py','tests/test_manshu_combo.py', 'insights.py','selection.py','tests/test_selection.py','tests/test_insights.py','frame_stats.py','tests/test_frame_stats.py'):
+              if not Path(name).is_file():raise SystemExit(f'{name}: missing')
+          print('OK v21 source files')
+          PY
+      - run: python -m pip install -r requirements.txt
+      - name: Cache date (JST)
+        id: date
+        run: echo "day=$(TZ=Asia/Tokyo date +%F)" >> "$GITHUB_OUTPUT"
+      - name: Restore daily model
+        id: model
+        uses: actions/cache/restore@v4
+        with:
+          path: model-cache/daily.json.gz
+          key: boat-model-v21-${{ hashFiles('*.py', 'requirements.txt') }}-${{ steps.date.outputs.day }}-${{ env.DAYS }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            boat-model-v21-${{ hashFiles('*.py', 'requirements.txt') }}-${{ steps.date.outputs.day }}-${{ env.DAYS }}-
+      - name: Restore original exhibition archive
+        uses: actions/cache/restore@v4
+        with:
+          path: original-cache
+          key: boat-original-${{ steps.date.outputs.day }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            boat-original-
+      - name: Locate the latest main-branch backup if local history is absent
+        id: backup
+        if: hashFiles('original-cache/*.json') == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          result=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=boat-original-snapshot&per_page=50" --jq '[.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main" and .workflow_run.head_repository_id == .workflow_run.repository_id)] | sort_by(.created_at) | last | .workflow_run.id // empty')
+          echo "run=$result" >> "$GITHUB_OUTPUT"
+      - name: Restore cumulative backup
+        if: steps.backup.outputs.run != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: boat-original-snapshot
+          path: original-cache
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.backup.outputs.run }}
+      - name: Read current capture digest
+        id: before
+        run: echo "digest=${{ hashFiles('original-cache/*.json') }}" >> "$GITHUB_OUTPUT"
+      - name: Prepare PHP for BOATCAST (optional)
+        if: env.ORIGINAL_BOATCAST == 'true'
+        continue-on-error: true
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          tools: composer:v2
+          coverage: none
+      - name: Install original exhibition adapter (optional)
+        if: env.ORIGINAL_BOATCAST == 'true'
+        continue-on-error: true
+        run: composer require boatrace/scraper-boatcast:0.3.0 --no-interaction --no-progress --no-scripts --no-plugins
+      - name: Restore post-event measurements
+        uses: actions/cache/restore@v4
+        with:
+          path: history-store
+          key: retro-v21-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            retro-v21-
+      - name: Find last backup when cache is empty
+        id: rescue
+        if: hashFiles('history-store/observations.json.gz') == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=boat-retro-snapshot&per_page=50" --jq '[.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main" and .workflow_run.head_repository_id == .workflow_run.repository_id)] | sort_by(.created_at) | last | .workflow_run.id // empty')
+          echo "run=$id" >> "$GITHUB_OUTPUT"
+      - name: Restore post-event backup
+        if: steps.rescue.outputs.run != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: boat-retro-snapshot
+          path: history-store
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.rescue.outputs.run }}
+      - name: Check restored model
+        id: check
+        run: |
+          if [ "$FORCE" = true ] || [ ! -s model-cache/daily.json.gz ]; then
+            echo 'train=true' >> "$GITHUB_OUTPUT"
+          elif python -c "import model_store,datetime; from zoneinfo import ZoneInfo; import os; model_store.load('model-cache/daily.json.gz',datetime.datetime.now(ZoneInfo('Asia/Tokyo')).date(),int(os.environ['DAYS']))"; then
+            echo 'train=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'train=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Restore historical data (training only)
+        if: steps.check.outputs.train == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: cache
+          key: boat-data-v21-${{ steps.date.outputs.day }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            boat-data-v21-
+            boat-data-v20-
+            boat-data-v19-
+            boat-data-v18-
+            boat-data-v17-
+            boat-data-v16-
+            boat-data-v15-
+            boat-data-v14-
+            boat-data-v13-
+      - name: Unit tests (training only)
+        if: steps.check.outputs.train == 'true'
+        run: python -m unittest discover -s tests
+      - name: Train once or refresh live data
+        id: update
+        run: |
+          rm -f model-cache/trained.flag
+          if [ "$FORCE" = true ] || [ '${{ steps.check.outputs.train }}' = true ]; then
+            python build.py --days "$DAYS" --reuse-model --force-train
+          else
+            python build.py --days "$DAYS" --reuse-model
+          fi
+          if [ -f model-cache/trained.flag ]; then echo 'trained=true' >> "$GITHUB_OUTPUT"; fi
+      - name: Back up all captured days on the first update of each day
+        if: ${{ !cancelled() && hashFiles('original-cache/*.json') != '' && hashFiles(format('original-cache/saved-{0}.flag', steps.date.outputs.day)) == '' }}
+        id: snapshot
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: boat-original-snapshot
+          path: original-cache/*.json
+          retention-days: 14
+          overwrite: true
+      - name: Mark successful snapshot
+        if: ${{ !cancelled() && steps.snapshot.outcome == 'success' }}
+        run: touch "original-cache/saved-${{ steps.date.outputs.day }}.flag"
+      - name: Save original exhibition archive
+        if: ${{ !cancelled() && hashFiles('original-cache/*.json') != '' && (steps.snapshot.outcome == 'success' || steps.before.outputs.digest != hashFiles('original-cache/*.json')) }}
+        uses: actions/cache/save@v4
+        with:
+          path: original-cache
+          key: boat-original-${{ steps.date.outputs.day }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Verify v21 publication
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          p=json.loads(Path('site/data.json').read_text(encoding='utf-8'))
+          assert Path('site/results.csv').stat().st_size>55 and Path('site/analysis.html').exists()
+          assert p['version']==21 and p['status']=='ready' and p['trained_at'] and p['updated']
+          assert p['update_mode'] in ('trained','reused') and len(p['live_reports'])==2
+          assert len(p['metrics']['conditional_compare'])==3 and len(p['metrics']['scenario_compare'])==2
+          assert len(p['metrics']['grades'])==7 and len(p['metrics']['stage_analysis'])==7 and len(p['metrics']['v12_compare'])==2 and 'original_analysis' in p['metrics']
+          assert 'manshu' in p['metrics'] and 'manshu_combos' in p['metrics']
+          assert len(p['metrics']['venue_frames'])==24
+          assert p['metrics']['insights']['venues'] and p['metrics']['holdout']['total'] and '_archive' not in p
+          assert all('near' in r for r in p['cards'] if not r['closed'])
+          assert p['metrics']['screens'] and '_screen' not in p and all('screen' in r for r in p['cards'] if not r['closed'])
+          assert len(p['backfill']['venues'])==24 and 'retro' in p['metrics']
+          assert len(p['collector']['live'])==24 and len(p['metrics']['original_history'])==24
+          assert p['live_reports'][0]['state']!='error'
+          assert 'BOAT AI / V21' in Path('site/index.html').read_text(encoding='utf-8')
+          print('OK v21 publication:',p['update_mode'],p['history_n'],len(p['cards']))
+          PY
+      - name: Save verified collection plan
+        if: steps.update.outputs.trained == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: history-plan
+          key: retro-plan-v21-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Save daily model
+        if: ${{ !cancelled() && hashFiles('model-cache/daily.json.gz') != '' && hashFiles('model-cache/trained.flag') != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: model-cache/daily.json.gz
+          key: boat-model-v21-${{ hashFiles('*.py', 'requirements.txt') }}-${{ steps.date.outputs.day }}-${{ env.DAYS }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Save historical data
+        if: ${{ !cancelled() && hashFiles('model-cache/trained.flag') != '' && hashFiles('cache/**') != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: cache
+          key: boat-data-v21-${{ steps.date.outputs.day }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+  history:
+    if: (github.event.schedule == '7,37 * * * *' || inputs.history_only) && vars.HISTORY_ENABLED != 'false' && vars.ORIGINAL_BOATCAST != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ORIGINAL_BOATCAST: 'true'
+      BATCH_SIZE: ${{ vars.HISTORY_BATCH || '90' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Load verified race plan
+        uses: actions/cache/restore@v4
+        with:
+          path: history-plan
+          key: retro-plan-v21-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            retro-plan-v21-
+      - name: Restore post-event measurements
+        uses: actions/cache/restore@v4
+        with:
+          path: history-store
+          key: retro-v21-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            retro-v21-
+      - name: Find last backup when cache is empty
+        id: rescue
+        if: hashFiles('history-store/observations.json.gz') == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=boat-retro-snapshot&per_page=50" --jq '[.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main" and .workflow_run.head_repository_id == .workflow_run.repository_id)] | sort_by(.created_at) | last | .workflow_run.id // empty')
+          echo "run=$id" >> "$GITHUB_OUTPUT"
+      - name: Restore post-event backup
+        if: steps.rescue.outputs.run != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: boat-retro-snapshot
+          path: history-store
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.rescue.outputs.run }}
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          tools: composer:v2
+          coverage: none
+      - run: composer require boatrace/scraper-boatcast:0.3.0 --no-interaction --no-progress --no-scripts --no-plugins
+      - name: Acquire next batch
+        id: acquire
+        run: |
+          echo "day=$(TZ=Asia/Tokyo date +%F)" >> "$GITHUB_OUTPUT"
+          python backfill.py
+      - name: Back up cumulative post-event data
+        if: hashFiles('history-store/observations.json.gz') != '' && hashFiles(format('history-store/saved-{0}.flag', steps.acquire.outputs.day)) == ''
+        id: retrobackup
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: boat-retro-snapshot
+          path: |
+            history-store/observations.json.gz
+            history-store/progress.json
+          retention-days: 14
+          overwrite: true
+      - name: Mark completed backup
+        if: steps.retrobackup.outcome == 'success'
+        run: touch "history-store/saved-${{ steps.acquire.outputs.day }}.flag"
+      - name: Save progress for next run
+        if: hashFiles('history-store/observations.json.gz') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: history-store
+          key: retro-v21-${{ github.run_id }}-${{ github.run_attempt }}
