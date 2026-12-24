@@ -46,10 +46,16 @@ class IndependentTests(unittest.TestCase):
             self.assertFalse(history)
 
     def test_retry(self):
-        with TemporaryDirectory() as tmp, patch.object(c,'ROOT',Path(tmp)),patch.object(c,'LOG',Path(tmp)/'log.json'),patch.object(c,'POST',Path(tmp)/'post.gz'),patch.object(o,'CACHE',Path(tmp)/'live'),patch.object(c,'now',return_value=self.t),patch.object(o,'datetime',wraps=datetime) as clock,patch.object(c.source,'fetch_with_status',return_value=([self.r],dict(state='ok'))),patch.object(o,'mode',return_value='enabled'),patch.object(o,'request',side_effect=[dict(self.raw,racers={}),self.raw]) as request,patch.object(c.time,'sleep'):
+        self.run_capture([dict(self.raw,racers={}),self.raw])
+
+    def test_immediate_success_without_store(self):
+        self.run_capture([self.raw])
+
+    def run_capture(self, responses):
+        with TemporaryDirectory() as tmp, patch.object(c,'ROOT',Path(tmp)/'fresh'),patch.object(c,'LOG',Path(tmp)/'fresh'/'log.json'),patch.object(c,'POST',Path(tmp)/'fresh'/'post.gz'),patch.object(o,'CACHE',Path(tmp)/'fresh'/'live'),patch.object(c,'now',return_value=self.t),patch.object(o,'datetime',wraps=datetime) as clock,patch.object(c.source,'fetch_with_status',return_value=([self.r],dict(state='ok'))),patch.object(o,'mode',return_value='enabled'),patch.object(o,'request',side_effect=responses) as request,patch.object(c.time,'sleep'):
             clock.now.return_value=self.t
             c.collect()
-            self.assertEqual(request.call_count,2)
+            self.assertEqual(request.call_count,len(responses))
             self.assertEqual(h.read(c.LOG)[h.key(self.r)]['state'],'complete')
             self.assertEqual(len(o.load_day(self.t.date())),6)
             self.assertTrue(o.complete(self.r))

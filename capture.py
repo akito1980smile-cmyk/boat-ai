@@ -42,6 +42,7 @@ def collect():
         raise RuntimeError('BOATCAST unavailable')
     day = now().date()
     o.CACHE = ROOT / 'live'
+    o.CACHE.mkdir(parents=True, exist_ok=True)
     rows, report = source.fetch_with_status(day)
     if report['state'] == 'error':
         raise RuntimeError('Schedule unavailable')
