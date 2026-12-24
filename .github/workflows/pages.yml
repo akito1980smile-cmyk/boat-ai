@@ -154,7 +154,6 @@ jobs:
             boat-data-v15-
             boat-data-v14-
             boat-data-v13-
-            boat-data-v12-
       - name: Unit tests (training only)
         if: steps.check.outputs.train == 'true'
         run: python -m unittest discover -s tests
