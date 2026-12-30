@@ -249,24 +249,37 @@ function renderScreen(){
  const el=$('decision'),r=selected,s=r?.screen
  const same=el.dataset.key===[r?.date,r?.venue,r?.race,r?.replay].join('/')
  const opened=[...el.querySelectorAll('details')].map(d=>d.open)
+ el.dataset.fresh=String(!!r&&fresh19(r))
  el.dataset.key=[r?.date,r?.venue,r?.race,r?.replay].join('/')
  el.replaceChildren();el.hidden=!r;if(!r)return
  el.append(node('h2','3連単　レース判定'))
  if(r.closed||!s){note19(el,r.closed?'締切済みです。':'判定データなし');return}
  const fresh=fresh19(r), ok=fresh&&s.pick
- const status=!fresh?'見送り（更新から15分超または時刻不明）':!s.ready?'展示待ち':ok?'選別候補':'見送り'
+ const status=!fresh?'見送り（参考値）':!s.ready?'展示待ち':ok?'選別候補':'見送り'
  const banner=node('div',undefined,'rankbox'+(ok?' ok':''))
  banner.append(node('b',status+'　'+(s.ready?'信頼度 '+s.grade:'暫定 '+s.grade)),node('p',(r.replay?'過去検証 ｜ ':'')+names[r.venue-1]+' '+r.race+'R　上位5組の合計 '+fmt(s.mass)),node('p',s.local?'従来AI 75% ＋ 場別モデル 25%':'従来AI 75% ＋ 全国補助モデル 25%'))
  el.append(banner)
  note19(el,'上位5組の推定確率の合計で判定。S 55%以上、A 45%以上、B 35%以上、C 25%以上、D 25%未満。全艇の展示タイムが揃ったS・Aを選別します。利益の見込みを示す指標ではありません。')
  const pred=details19(el,'v21 3連単 上位10組と展開予測')
- pred.open=ok
- if(fresh){
+ pred.open=true
+ const stamp=r.fetched_at||data.updated
+ if(!r.replay){
+  const at=Number.isFinite(Date.parse(stamp))?jst(stamp):'取得時刻不明'
+  note19(pred,(fresh?(s.ready?'展示反映済み':'展示待ち・暫定予想'):'参考値・更新から15分超または時刻不明。選別対象外')+' ｜ '+at)
+ }
+ if(Array.isArray(s.top)&&s.top.length===10){
   const t=pred;let total=0
   addTable(t,['順位','3連単','推定','累計'],s.top.map(([o,p],i)=>[i+1,o.join('-'),fmt(p),fmt(total+=p)]))
-  if(s.methods.some(x=>x>0))addTable(t,['決まり手','推定確率'],s.methods.map((p,i)=>[techniques[i],fmt(p)]).sort((a,b)=>parseFloat(b[1])-parseFloat(a[1])))
+  if(Array.isArray(s.methods)&&s.methods.length===6&&s.methods.some(x=>x>0))addTable(t,['決まり手','推定確率'],s.methods.map((p,i)=>[techniques[i],fmt(p)]).sort((a,b)=>parseFloat(b[1])-parseFloat(a[1])))
+  else note19(t,'決まり手の推定データがありません。')
   note19(t,'下の類似レース予想・従来AIと別に計算したv21の順位です。')
- }else note19(pred,'最新情報の取得後に表示します。')
+ }else note19(pred,'上位10組のデータが不足しています。')
+ if(!r.replay&&(!fresh||s.top?.length!==10)){
+  const reload=node('button','公開データを再読み込み','secondary')
+  reload.onclick=()=>{if(!$('reload').disabled)load()}
+  pred.append(reload)
+  note19(pred,'公開元の更新前は、再読み込み後も同じ取得時刻が表示されます。')
+ }
  const st=details19(el,'選手の進入傾向・本番ST')
  note19(st,'全国の実進入を集計。展示進入が不明なら枠番を仮使用。STはフライングを除いた平均秒数。')
  addTable(st,['艇','想定コース','進入数','ST件数','平均ST','1着率'],s.details.map(([c,n,k,avg,w],i)=>[i+1,c,n,k,avg==null?'—':avg.toFixed(3),rate19(w,n)]))
@@ -331,7 +344,7 @@ setInterval(()=>{
  if(!data?.cards)return
  list19()
  if(selected&&!selected.replay)showPairs()
- if(selected?.screen&&!selected.closed&&!selected.replay&&!fresh19(selected))renderScreen()
+ if(selected?.screen&&!selected.closed&&!selected.replay&&$('decision').dataset.fresh!==String(fresh19(selected)))renderScreen()
 },15000)
 
 function showCollection(){
