@@ -15,7 +15,7 @@ ROOT=pathlib.Path(__file__).parent
 
 def signature():
     h=hashlib.sha256()
-    for name in ('build.py','backfill.py','insights.py','selection.py','grade.py','stage.py','original.py','manshu.py','manshu_combo.py','source.py','ml.py','v6.py','v7.py','v8.py','model_store.py','requirements.txt'):
+    for name in ('build.py','venue_weather.py','exacta.py','backfill.py','insights.py','selection.py','grade.py','stage.py','original.py','manshu.py','manshu_combo.py','source.py','ml.py','v6.py','v7.py','v8.py','model_store.py','requirements.txt'):
         h.update((ROOT/name).read_bytes())
     h.update(lightgbm.__version__.encode())
     return h.hexdigest()

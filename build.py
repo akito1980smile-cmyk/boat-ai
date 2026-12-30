@@ -3,6 +3,7 @@ import selection
 import backfill
 import capture
 import exacta
+import venue_weather as wx
 import insights
 import frame_stats
 from grade import report as grade_report
@@ -171,6 +172,8 @@ def publish_live(today,production,st_history,payload,fetcher,strict=False,mode='
             r['preview_counts']['weather']=int(r.get('wind') is not None and r.get('speed') is not None)
             r['fetched_at']=report.get('fetched_at')
             if not r['closed']:
+                if hasattr(production,'weather'):
+                    prob,r['weather_effect']=wx.apply(production.weather,r,prob)
                 p,triples,methods=prob;r.update(prob=p,triples=triples,exacta=exacta.rank(triples),methods=methods,manshu_prob=next(high_probs))
                 r["manshu_combos"]=manshu_combo.rank(getattr(production,"manshu_combos",None),r,triples)
                 r["near"]=engine.find(r)
@@ -251,11 +254,29 @@ def main():
             metrics['windows'].append(dict(days=window,actual_from=ordered[start]['date'],train_n=len(ordered)-start,**{k:stats[k] for k in ('n','winner','triple','top3','logloss','roi')}))
         baseline_metrics=metrics
         del X,y,state,ml
+        gate={};prior_screen=None
+        # Earlier independent fixed holdout, trained only on preceding days.
+        if len(days)>=100:
+            earlier=days[-60]; older=[r for r in train if r['date']<earlier]; check=[r for r in train if r['date']>=earlier]
+            if len(older)>=100 and len(check)>=30:
+                xx,hh,oo=matrix(older); other=ScenarioAI(xx,hh,oo); del xx
+                previous=other.forecasts(check);scores=evaluate(validation_model,check,forecasts=previous)
+                gate=wx.calibrate(older,check,previous)
+                prior_screen=selection.evaluate(older,check,previous)
+                del previous
+                prior_period=dict(start=earlier,end=check[-1]['date'],**{k:scores[k] for k in ('n','winner','triple','top3','logloss','roi')});del other,hh,oo
         X,state,ordered=matrix(train); base_rank=RankAI(X,state,ordered); conditional=ConditionalAI(X,state,ordered,base_rank); rank=ScenarioAI(X,state,ordered,conditional); del X
         base_forecasts=base_rank.forecasts(test); v6_metrics=evaluate(validation_model,test,forecasts=base_forecasts)
         v7_forecasts=conditional.forecasts(test,base_forecasts); v7_metrics=evaluate(validation_model,test,forecasts=v7_forecasts)
-        forecasts=rank.forecasts(test,v7_forecasts); probs=[f[0] for f in forecasts]
+        raw=rank.forecasts(test,v7_forecasts)
+        weather_model=dict(tracks=wx.fit(train),gate=gate)
+        live_gate=wx.calibrate(train,test,raw)
+        comparisons,weather_notes,forecasts=wx.validate(weather_model,test,raw)
+        del raw
+        probs=[f[0] for f in forecasts]
         metrics=evaluate(validation_model,test,forecasts=forecasts)
+        metrics['weather']=dict(groups=comparisons,gate=gate,live=live_gate)
+        print('Venue weather holdout',comparisons['all'],'live venues',[k for k,g in live_gate.items() if g['weight']],flush=True)
         metrics['exacta']=exacta.evaluate(test,forecasts)
         print('Exacta holdout:',metrics['exacta']['groups'].get('all'),flush=True)
         metrics['model_compare']=baseline_metrics['model_compare']+[dict(label='v6 着順別アンサンブル',**{k:v6_metrics[k] for k in ('n','winner','triple','top3','logloss','roi')}),dict(label='v7 条件付き着順',**{k:v7_metrics[k] for k in ('n','winner','triple','top3','logloss','roi')}),dict(label='v8 展開・決まり手連動',**{k:metrics[k] for k in ('n','winner','triple','top3','logloss','roi')})]
@@ -290,7 +311,7 @@ def main():
             ox,oh,oo=matrix(train,original=False); om=ScenarioAI(ox,oh,oo); del ox
             pairs=[(r,f) for r,f in zip(test,forecasts) if original.has_original(r)]
             subset_r=[r for r,f in pairs]; new_f=[f for r,f in pairs]
-            old_forecasts_original=om.forecasts(subset_r)
+            old_forecasts_original=[wx.apply(weather_model,r,f)[0] for r,f in zip(subset_r,om.forecasts(subset_r))]
             without_original={id(r):[dict(order=z['order'],p=z['p']) for z in f[1]] for r,f in zip(subset_r,old_forecasts_original)}
             old_s=evaluate(validation_model,subset_r,forecasts=old_forecasts_original); new_s=evaluate(validation_model,subset_r,forecasts=new_f)
             metrics['original_compare']=[dict(label=l,**{k:a[k] for k in ('n','winner','triple','logloss','roi','roi_n')}) for l,a in [('v12 相当（独自展示なし）',old_s),('v13 独自展示あり',new_s)]]
@@ -298,38 +319,33 @@ def main():
         else: metrics['original_compare']=[]
         # Exact v11 feature set, same dates, architecture and target, independently fitted.
         bx,bh,bo=matrix(train,extended=False); old=ScenarioAI(bx,bh,bo); del bx
-        old_forecasts=old.forecasts(test); del old,bh,bo
+        old_forecasts=[wx.apply(weather_model,r,f)[0] for r,f in zip(test,old.forecasts(test))]; del old,bh,bo
         old_scores=evaluate(validation_model,test,forecasts=old_forecasts)
         metrics['v12_compare']=[dict(label='v11 特徴量再学習',**{k:old_scores[k] for k in ('n','winner','triple','logloss','roi','roi_n')}),dict(label='v13 新特徴量',**{k:metrics[k] for k in ('n','winner','triple','logloss','roi','roi_n')})]
         del old_forecasts
         metrics["screens"]=[]
         metrics['periods']=[dict(start=split,end=test[-1]['date'],**{k:metrics[k] for k in ('n','winner','triple','top3','logloss','roi')})]
-        # Earlier independent fixed holdout, trained only on preceding days.
-        if len(days)>=100:
-            earlier=days[-60]; older=[r for r in train if r['date']<earlier]; check=[r for r in train if r['date']>=earlier]
-            if len(older)>=100 and len(check)>=30:
-                xx,hh,oo=matrix(older); other=ScenarioAI(xx,hh,oo); del xx
-                previous=other.forecasts(check);scores=evaluate(validation_model,check,forecasts=previous)
-                metrics["screens"].append(selection.evaluate(older,check,previous));del previous
-                metrics['periods'].insert(0,dict(start=earlier,end=check[-1]['date'],**{k:scores[k] for k in ('n','winner','triple','top3','logloss','roi')}));del other,hh,oo
+        if prior_screen:
+            metrics['screens'].append(prior_screen)
+            metrics['periods'].insert(0,prior_period)
     replay=[]
     def complete(r): return all(b.get('ex') is not None and b.get('st') is not None for b in r['boats']) and wind_group(r) is not None
     if ready:
         m=validation_model; subset=[r for r in test if complete(r)]
         stripped=lambda r:dict(r,wind=None,speed=None,wave=None,air=None,water=None,boats=[dict(b,ex=None,st=None,course=None,**{k:None for k in original.FIELDS}) for b in r['boats']])
-        a=evaluate(m,subset,forecasts=rank.forecasts(subset)); masked=[stripped(r) for r in subset]; b=evaluate(m,masked,forecasts=rank.forecasts(masked)); techniques=[(r,f) for r,f in zip(test,forecasts) if r.get('tech') in range(1,7)]
+        a=evaluate(m,subset,forecasts=[f for r,f in zip(test,forecasts) if complete(r)]); masked=[stripped(r) for r in subset]; b=evaluate(m,masked,forecasts=rank.forecasts(masked)); techniques=[(r,f) for r,f in zip(test,forecasts) if r.get('tech') in range(1,7)]
         metrics['preview']={'n':len(subset),'with':a['logloss'],'without':b['logloss'],'winner_with':a['winner'],'winner_without':b['winner'],'tech_n':len(techniques),'tech_acc':sum(max(range(6),key=lambda i:f[2][r['order'][0]-1][i])+1==r['tech'] for r,f in techniques)/len(techniques) if techniques else None}
         base_model=Model(use_stats=False).fit(train)
         base_metrics=evaluate(base_model,test)
         metrics['stats_compare']={'n':len(test),'with':v4['winner'],'without':base_metrics['winner'],'loss_with':v4['logloss'],'loss_without':base_metrics['logloss']}
         # Fixed holdout model, never fitted to replay outcomes. Last three available test dates.
         replay_days=set(sorted({r['date'] for r in test})[-3:])
-        for r,forecast,high_p in zip(test,forecasts,high_probs):
+        for r,forecast,high_p,weather_note in zip(test,forecasts,high_probs,weather_notes,strict=True):
             if r['date'] not in replay_days: continue
             p,triples,methods=forecast
             record={k:v for k,v in r.items() if k not in ('order','tech','actual_st','actual_course','places','payout','exacta_paid')}
             record["boats"]=[dict(b) for b in r["boats"]]
-            record.update(replay=True,closed=False,prob=p,triples=triples,exacta=exacta.rank(triples),methods=methods,actual_order=r['order'],actual_tech=r.get('tech'),manshu_prob=high_p)
+            record.update(weather_effect=weather_note,replay=True,closed=False,prob=p,triples=triples,exacta=exacta.rank(triples),methods=methods,actual_order=r['order'],actual_tech=r.get('tech'),manshu_prob=high_p)
             record["manshu_combos"]=manshu_combo.rank(high_combo_model,r,triples)
             record["actual_manshu"]=manshu_combo.label(r)
             replay.append(record)
@@ -340,6 +356,7 @@ def main():
     production=None
     if ready:
         X,state,ordered=matrix(history); production=ScenarioAI(X,state,ordered); del X
+        production.weather=dict(tracks=wx.fit(history),gate=live_gate)
         production.manshu=manshu.fit(history)
         production.manshu_combos=manshu_combo.fit(history)
     if not ready: raise RuntimeError('学習・検証データ不足。既存公開版を保持します。')
@@ -347,6 +364,7 @@ def main():
     payload['results_csv']=frame_stats.results_csv(history)
     payload["_archive"]=insights.archive(history)
     metrics["insights"]=insights.summary(history)
+    metrics['weather']['tracks']={v:{k:counts[:7] for k,counts in bins.items()} for v,bins in production.weather['tracks'].items()}
     plan=backfill.make_plan(history,today,args.days)
     if args.reuse_model:backfill.dump(backfill.PLAN,plan)
     db=backfill.read(backfill.DB)
