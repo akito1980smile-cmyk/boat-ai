@@ -34,6 +34,11 @@ def parse(payload,day):
                     row['actual_st']=[number((rr.get(str(n)) or {}).get('start_timing'),-.99,.99) for n in range(1,7)]
                     ps=(res.get('payouts') or {}).get('trifecta') or []
                     if len(ps)==1 and ps[0].get('combination')=='-'.join(map(str,row['order'])) and integer(ps[0].get('amount'),1,100000000): row['payout']=ps[0]['amount']
+                    payouts=(res.get('payouts') or {}).get('exacta') or []
+                    row['exacta_paid']=None
+                    if isinstance(payouts,list) and len(payouts)==1 and isinstance(payouts[0],dict):
+                        if payouts[0].get('combination')=='-'.join(map(str,row['order'][:2])):
+                            row['exacta_paid']=integer(payouts[0].get('amount'),1,100000000)
             rows.append(row)
     return rows
 
@@ -45,7 +50,7 @@ def fetch_with_status(day,force=False):
             candidate=json.loads(path.read_text(encoding='utf-8'))
             if isinstance(candidate,list) and candidate and all(r.get('finished') or r.get('invalid') for r in candidate):cached=candidate
         except (OSError,ValueError,TypeError,AttributeError):pass
-    if cached is not None and not force and all('places' in r or 'order' not in r for r in cached):return cached,{'state':'cache','count':len(cached)}
+    if cached is not None and not force and all('order' not in r or ('places' in r and ((today-day).days>32 or 'exacta_paid' in r)) for r in cached):return cached,{'state':'cache','count':len(cached)}
     root='api' if day.year>=today.year-1 else 'api-archive'
     url=f'https://boatraceopenapi.github.io/{root}/v1/{day.year}/{day:%Y%m%d}.json'
     error=None

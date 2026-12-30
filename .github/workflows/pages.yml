@@ -1,4 +1,4 @@
-name: 競艇AI データ更新・公開 v21.2
+name: 競艇AI データ更新・公開 v21.3
 on:
   push:
     branches: [main]
@@ -48,7 +48,7 @@ jobs:
         run: |
           python - <<'PY'
           from pathlib import Path
-          checks={'site/index.html':'BOAT AI / V21.2','site/app.js':'v21.2 高速更新LightGBM','site/sw.js':'boat-ai-shell-v21','build.py':"'version':21"}
+          checks={'site/index.html':'BOAT AI / V21.3','site/app.js':'v21.3 高速更新LightGBM','site/sw.js':'boat-ai-shell-v21','build.py':"'version':21"}
           for name,marker in checks.items():
               if not Path(name).is_file() or marker not in Path(name).read_text(encoding='utf-8'):raise SystemExit(f'{name}: v21 marker missing')
           for name in ('backfill.py','tests/test_backfill.py','model_store.py','tests/test_v9.py','source.py','grade.py','stage.py','original.py','original_boatcast.php','manshu.py','tests/test_manshu.py','manshu_combo.py','tests/test_manshu_combo.py', 'insights.py','selection.py','tests/test_selection.py','tests/test_insights.py','frame_stats.py','tests/test_frame_stats.py'):
@@ -251,11 +251,14 @@ jobs:
           assert len(p['metrics']['venue_frames'])==24
           assert p['metrics']['insights']['venues'] and p['metrics']['holdout']['total'] and '_archive' not in p
           assert all('near' in r for r in p['cards'] if not r['closed'])
+          assert p['metrics']['exacta']['groups']['all']['n'] > 0
+          for race in p['replay']+[x for x in p['cards'] if not x['closed']]:
+              assert len(race['exacta'])==30 and abs(sum(x[2] for x in race['exacta'])-1)<1e-6
           assert p['metrics']['screens'] and '_screen' not in p and all('screen' in r for r in p['cards'] if not r['closed'])
           assert len(p['backfill']['venues'])==24 and 'retro' in p['metrics']
           assert len(p['collector']['live'])==24 and len(p['metrics']['original_history'])==24
           assert p['live_reports'][0]['state']!='error'
-          assert 'BOAT AI / V21.2' in Path('site/index.html').read_text(encoding='utf-8')
+          assert 'BOAT AI / V21.3' in Path('site/index.html').read_text(encoding='utf-8')
           print('OK v21 publication:',p['update_mode'],p['history_n'],len(p['cards']))
           PY
       - name: Save verified collection plan

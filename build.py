@@ -2,6 +2,7 @@
 import selection
 import backfill
 import capture
+import exacta
 import insights
 import frame_stats
 from grade import report as grade_report
@@ -170,7 +171,7 @@ def publish_live(today,production,st_history,payload,fetcher,strict=False,mode='
             r['preview_counts']['weather']=int(r.get('wind') is not None and r.get('speed') is not None)
             r['fetched_at']=report.get('fetched_at')
             if not r['closed']:
-                p,triples,methods=prob;r.update(prob=p,triples=triples,methods=methods,manshu_prob=next(high_probs))
+                p,triples,methods=prob;r.update(prob=p,triples=triples,exacta=exacta.rank(triples),methods=methods,manshu_prob=next(high_probs))
                 r["manshu_combos"]=manshu_combo.rank(getattr(production,"manshu_combos",None),r,triples)
                 r["near"]=engine.find(r)
                 if "_screen" in payload:r["screen"]=selection.predict(payload["_screen"],r,triples)
@@ -178,7 +179,7 @@ def publish_live(today,production,st_history,payload,fetcher,strict=False,mode='
                 if snapshot:r["manshu_odds"]=snapshot
                 for b in r['boats']:
                     n,total=st_history.get(b['id'],(0,0)); b['past_st']=total/n if n else None; b['past_st_n']=n
-            for k in ('order','tech','actual_st','actual_course','places','payout'):r.pop(k,None)
+            for k in ('order','tech','actual_st','actual_course','places','payout','exacta_paid'):r.pop(k,None)
             cards.append(r)
     if strict and today!=dt.datetime.now(ZoneInfo('Asia/Tokyo')).date():raise RuntimeError('日付が変わったため再実行してください')
     payload=dict(payload,cards=cards,live_reports=reports,original_boatcast_enabled=original.os.environ.get('ORIGINAL_BOATCAST')=='true',update_mode=mode,updated=dt.datetime.now(ZoneInfo('Asia/Tokyo')).isoformat(timespec='seconds'))
@@ -255,6 +256,8 @@ def main():
         v7_forecasts=conditional.forecasts(test,base_forecasts); v7_metrics=evaluate(validation_model,test,forecasts=v7_forecasts)
         forecasts=rank.forecasts(test,v7_forecasts); probs=[f[0] for f in forecasts]
         metrics=evaluate(validation_model,test,forecasts=forecasts)
+        metrics['exacta']=exacta.evaluate(test,forecasts)
+        print('Exacta holdout:',metrics['exacta']['groups'].get('all'),flush=True)
         metrics['model_compare']=baseline_metrics['model_compare']+[dict(label='v6 着順別アンサンブル',**{k:v6_metrics[k] for k in ('n','winner','triple','top3','logloss','roi')}),dict(label='v7 条件付き着順',**{k:v7_metrics[k] for k in ('n','winner','triple','top3','logloss','roi')}),dict(label='v8 展開・決まり手連動',**{k:metrics[k] for k in ('n','winner','triple','top3','logloss','roi')})]
         metrics['conditional_compare']=[dict(label='v6',**conditional_metrics(test,base_forecasts)),dict(label='v7',**conditional_metrics(test,v7_forecasts)),dict(label='v8',**conditional_metrics(test,forecasts))]
         metrics['scenario_compare']=[dict(label='v7',**scenario_metrics(test,v7_forecasts)),dict(label='v8',**scenario_metrics(test,forecasts))]; del base_forecasts,v7_forecasts
@@ -324,9 +327,9 @@ def main():
         for r,forecast,high_p in zip(test,forecasts,high_probs):
             if r['date'] not in replay_days: continue
             p,triples,methods=forecast
-            record={k:v for k,v in r.items() if k not in ('order','tech','actual_st','actual_course','places','payout')}
+            record={k:v for k,v in r.items() if k not in ('order','tech','actual_st','actual_course','places','payout','exacta_paid')}
             record["boats"]=[dict(b) for b in r["boats"]]
-            record.update(replay=True,closed=False,prob=p,triples=triples,methods=methods,actual_order=r['order'],actual_tech=r.get('tech'),manshu_prob=high_p)
+            record.update(replay=True,closed=False,prob=p,triples=triples,exacta=exacta.rank(triples),methods=methods,actual_order=r['order'],actual_tech=r.get('tech'),manshu_prob=high_p)
             record["manshu_combos"]=manshu_combo.rank(high_combo_model,r,triples)
             record["actual_manshu"]=manshu_combo.label(r)
             replay.append(record)

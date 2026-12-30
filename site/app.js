@@ -10,7 +10,7 @@ function num(n){return node('span',String(n),'number n'+n)}
 function dates(){options('date',unique(activeCards().map(r=>r.date)).sort(),v=>v);venues()}
 function venues(){options('venue',unique(activeCards().filter(r=>r.date===$('date').value).map(r=>r.venue)).sort((a,b)=>a-b),v=>names[v-1]);races()}
 function races(){const firstLoad=!$('race').value;options('race',unique(activeCards().filter(r=>r.date===$('date').value&&r.venue===Number($('venue').value)).map(r=>r.race)).sort((a,b)=>a-b),v=>v+'R');if(firstLoad&&$('mode').value==='live'){const next=activeCards().find(r=>r.date===$('date').value&&r.venue===Number($('venue').value)&&!r.closed);if(next)$('race').value=next.race}renderRace()}
-function renderRace(){selected=activeCards().find(r=>r.date===$('date').value&&r.venue===Number($('venue').value)&&r.race===Number($('race').value));all=false;manshuAll=false;if(selected&&!selected.replay&&selected.closed_at&&Date.now()>=Date.parse(selected.closed_at.replace(' ','T')+'+09:00'))selected={...selected,closed:true,prob:null,triples:null,methods:null};showRetro();showCollection();renderScreen();renderInsights();$('boats').replaceChildren();$('selection').textContent=selected?`${selected.replay?'過去検証・再現：':''}${names[selected.venue-1]} ${selected.race}R ${selected.name||''} ／ ${gradeName(selected.grade)} ／ ${selected.stage||"不明"}`:'公開済みの番組表がありません。過去レース再現に切り替えてください。';if(!selected){$('boats').append(node('p','出走表の取得後に表示します。','muted'))}else{selected.boats.forEach((b,i)=>{const p=selected.prob?.[i],line=node('div',undefined,'boat'),body=node('div');body.append(node('strong',b.name||'登録番号 '+b.id),node('div','登録番号 '+b.id,'muted'));if(Number.isFinite(p)){const t=node('div',undefined,'track'),f=node('div',undefined,'fill');f.style.width=(p*100)+'%';t.append(f);body.append(t)}line.append(num(b.n),body,node('div',fmt(p),'value'));$('boats').append(line)})}renderCombos();renderUpset();renderPreview();renderStats();renderActual();renderRankProb();renderScenario();renderManshu()}
+function renderRace(){selected=activeCards().find(r=>r.date===$('date').value&&r.venue===Number($('venue').value)&&r.race===Number($('race').value));all=false;manshuAll=false;if(selected&&!selected.replay&&selected.closed_at&&Date.now()>=Date.parse(selected.closed_at.replace(' ','T')+'+09:00'))selected={...selected,closed:true,prob:null,triples:null,methods:null};showPairs();showRetro();showCollection();renderScreen();renderInsights();$('boats').replaceChildren();$('selection').textContent=selected?`${selected.replay?'過去検証・再現：':''}${names[selected.venue-1]} ${selected.race}R ${selected.name||''} ／ ${gradeName(selected.grade)} ／ ${selected.stage||"不明"}`:'公開済みの番組表がありません。過去レース再現に切り替えてください。';if(!selected){$('boats').append(node('p','出走表の取得後に表示します。','muted'))}else{selected.boats.forEach((b,i)=>{const p=selected.prob?.[i],line=node('div',undefined,'boat'),body=node('div');body.append(node('strong',b.name||'登録番号 '+b.id),node('div','登録番号 '+b.id,'muted'));if(Number.isFinite(p)){const t=node('div',undefined,'track'),f=node('div',undefined,'fill');f.style.width=(p*100)+'%';t.append(f);body.append(t)}line.append(num(b.n),body,node('div',fmt(p),'value'));$('boats').append(line)})}renderCombos();renderUpset();renderPreview();renderStats();renderActual();renderRankProb();renderScenario();renderManshu()}
 function renderCombos(){$('combos').replaceChildren();const c=selected?.triples||[];$('toggle').classList.toggle('hide',!c.length);$('toggle').textContent=all?'上位10通りだけ表示':'全120通りを表示';if(!c.length){$('combos').append(node('p',selected?.closed?'締切済みです。':'学習済みデータが不足しているため確率を表示できません。','muted'));return}for(const x of c.slice(0,all?120:10)){const line=node('div',undefined,'combo'),l=node('div');x.order.forEach(n=>l.append(num(n)));line.append(l,node('strong',fmt(x.p)));$('combos').append(line)}}
 const group1=o=>o[1]===1?0:o[2]===1?1:2;
 const rankLabels=['1号艇が2着','1号艇が3着','1号艇が4着以下'];
@@ -35,7 +35,7 @@ const t=node('table'),h=node('tr');['艇','展示秒','一周','半周','回り�
 function previewMetrics(){const r=$('previewmetrics');r.replaceChildren();const m=data.metrics?.preview;if(!m){r.append(node('p','未検証','muted'));return}const t=node('table');for(const row of [['直前情報が揃う検証件数',m.n],['1着的中率（直前あり）',fmt(m.winner_with)],['1着的中率（直前なし）',fmt(m.winner_without)],['対数損失（直前あり）',Number.isFinite(m.with)?m.with.toFixed(3):'—'],['対数損失（直前なし）',Number.isFinite(m.without)?m.without.toFixed(3):'—'],['決まり手検証件数',m.tech_n],['実際の勝者を条件とした決まり手的中率',fmt(m.tech_acc)]]){const tr=node('tr');row.forEach(x=>tr.append(node('td',String(x))));t.append(tr)}r.append(t)}
 function upsetMetrics(m){const root=$('upsetmetrics');root.replaceChildren();if(!m){root.append(node('p','v8の学習・検証後に表示します。','muted'));return}const g=node('div',undefined,'kpis');for(const [k,v] of [['1号艇敗戦レース数',String(m.n)],['実際の敗戦率',fmt(m.observed)],['平均予測敗戦率',fmt(m.predicted_mean)],['敗戦確率 Brier',Number.isFinite(m.brier)?m.brier.toFixed(3):'—'],['代替勝者の的中率',fmt(m.winner)],['1号艇着順区分の的中率',fmt(m.one_rank)]]){const c=node('div',undefined,'kpi');c.append(node('small',k),node('b',v));g.append(c)}root.append(g)}
 function metrics(){const m=data.metrics;upsetMetrics(m?.upset);$('metrics').replaceChildren();$('venues').replaceChildren();if(!m){$('metrics').append(node('p','学習・検証に必要な実データがまだありません。','muted'));$('split').textContent='未計測';return}const grid=node('div',undefined,'kpis');for(const [k,v] of [['検証レース数',m.n.toLocaleString()],['1着的中率',fmt(m.winner)],['1号艇固定の1着的中率',fmt(m.baseline)],['3連単1点的中率',fmt(m.triple)],['3連単3点的中率',fmt(m.top3)],['3連単1点回収率',fmt(m.roi)],['払戻確認レース',String(m.roi_n)],['1着対数損失',m.logloss.toFixed(3)]]){const c=node('div',undefined,'kpi');c.append(node('small',k),node('b',v));grid.append(c)}$('metrics').append(grid);$('split').textContent=`学習期間：${data.from} 〜 ${data.test_from}の前日（${data.train_n.toLocaleString()}レース）。検証期間：${data.test_from} 〜 ${data.to}。検証時は未来の結果を学習に使用せず、公開予測用には取得済み全期間を再学習。回収率は払戻確認済みレースの最上位1点に各100円を仮定した過去検証です。`;const t=node('table'),head=node('tr');['場','件数','1着','3連単1点'].forEach(s=>head.append(node('th',s)));t.append(head);for(const v of m.by_venue){const tr=node('tr');[names[v.venue-1],v.n,fmt(v.winner),fmt(v.triple)].forEach(s=>tr.append(node('td',String(s))));t.append(tr)}$('venues').append(t)}
-async function load(){ $('reload').disabled=true;try{const r=await fetch('./data.json?ts='+Date.now(),{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);data=await r.json();if(data.status==='ready'&&data.version!==21)throw Error('旧版データ：再公開が必要です');if(!Array.isArray(data.cards))throw Error('データ形式が不正です');$('status').textContent=data.status==='ready'?`学習済み ${data.version===21?"v21.2 高速更新LightGBM・万舟3連単予想":data.version===8?"v8 展開連動LightGBM":data.version===7?"v7 条件付きLightGBM":data.version===6?"v6 着順別LightGBM":data.version===5?"v5 LightGBM":"旧モデル"} • ${data.history_n.toLocaleString()}レース / 展示・風完備 ${data.preview_n||0} / 決まり手 ${data.tech_n||0} / 番組表 ${data.cards.length}レース`:data.status==='uninitialized'?'初回データ更新前です。GitHub Actionsでデータ更新を実行してください。':'学習データ不足：実際の予想確率はまだ表示できません。';$('coverage').textContent=data.updated?`更新：${data.updated.slice(0,19).replace('T',' ')} JST　対象：${data.from||'—'} 〜 ${data.to||'—'}　取得なしの日：${data.missing.length}/${data.requested_days}`:'架空データや架空の的中率は表示しません。';if(!data.cards.some(r=>!r.closed&&Date.parse(r.closed_at.replace(' ','T')+'+09:00')>Date.now())&&data.replay?.length){$('mode').value='replay'}dates();metrics();previewMetrics();extraMetrics();modelMetrics();scenarioMetrics();gradeMetrics();stageMetrics();originalMetrics();manshuMetrics();manshuComboMetrics();venueFrameMetrics();freshness()}catch(e){$('status').textContent='読み込み失敗：'+e.message+'。公開URLまたはデータ更新を確認してください。';if(!data){for(const id of ['date','venue','race'])options(id,[],String)}}finally{$('reload').disabled=false}}
+async function load(){ $('reload').disabled=true;try{const r=await fetch('./data.json?ts='+Date.now(),{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);data=await r.json();if(data.status==='ready'&&data.version!==21)throw Error('旧版データ：再公開が必要です');if(!Array.isArray(data.cards))throw Error('データ形式が不正です');$('status').textContent=data.status==='ready'?`学習済み ${data.version===21?"v21.3 高速更新LightGBM・2連単・3連単予想":data.version===8?"v8 展開連動LightGBM":data.version===7?"v7 条件付きLightGBM":data.version===6?"v6 着順別LightGBM":data.version===5?"v5 LightGBM":"旧モデル"} • ${data.history_n.toLocaleString()}レース / 展示・風完備 ${data.preview_n||0} / 決まり手 ${data.tech_n||0} / 番組表 ${data.cards.length}レース`:data.status==='uninitialized'?'初回データ更新前です。GitHub Actionsでデータ更新を実行してください。':'学習データ不足：実際の予想確率はまだ表示できません。';$('coverage').textContent=data.updated?`更新：${data.updated.slice(0,19).replace('T',' ')} JST　対象：${data.from||'—'} 〜 ${data.to||'—'}　取得なしの日：${data.missing.length}/${data.requested_days}`:'架空データや架空の的中率は表示しません。';if(!data.cards.some(r=>!r.closed&&Date.parse(r.closed_at.replace(' ','T')+'+09:00')>Date.now())&&data.replay?.length){$('mode').value='replay'}dates();metrics();previewMetrics();extraMetrics();modelMetrics();scenarioMetrics();gradeMetrics();stageMetrics();originalMetrics();manshuMetrics();manshuComboMetrics();venueFrameMetrics();pairTest();freshness()}catch(e){$('status').textContent='読み込み失敗：'+e.message+'。公開URLまたはデータ更新を確認してください。';if(!data){for(const id of ['date','venue','race'])options(id,[],String)}}finally{$('reload').disabled=false}}
 $('mode').onchange=dates;$('date').onchange=venues;$('venue').onchange=races;$('race').onchange=renderRace;$('reload').onclick=load;$('toggle').onclick=()=>{all=!all;renderCombos()};for(const [id,other,panel,hide] of [['predtab','testtab','pred','test'],['testtab','predtab','test','pred']])$(id).onclick=()=>{$(id).setAttribute('aria-pressed','true');$(other).setAttribute('aria-pressed','false');$(panel).classList.remove('hide');$(hide).classList.add('hide')};load();if('serviceWorker'in navigator&&location.protocol==='https:')navigator.serviceWorker.register('./sw.js').catch(()=>{});
 
 setInterval(()=>{if(selected?.closed_at&&!selected.replay&&!selected.closed&&Date.now()>=Date.parse(selected.closed_at.replace(" ","T")+"+09:00"))renderRace()},15000);
@@ -251,7 +251,7 @@ function renderScreen(){
  const opened=[...el.querySelectorAll('details')].map(d=>d.open)
  el.dataset.key=[r?.date,r?.venue,r?.race,r?.replay].join('/')
  el.replaceChildren();el.hidden=!r;if(!r)return
- el.append(node('h2','v21　レース判定'))
+ el.append(node('h2','3連単　レース判定'))
  if(r.closed||!s){note19(el,r.closed?'締切済みです。':'判定データなし');return}
  const fresh=fresh19(r), ok=fresh&&s.pick
  const status=!fresh?'見送り（更新から15分超または時刻不明）':!s.ready?'展示待ち':ok?'選別候補':'見送り'
@@ -330,6 +330,7 @@ function compare19(){
 setInterval(()=>{
  if(!data?.cards)return
  list19()
+ if(selected&&!selected.replay)showPairs()
  if(selected?.screen&&!selected.closed&&!selected.replay&&!fresh19(selected))renderScreen()
 },15000)
 
@@ -458,4 +459,82 @@ function showRetro(){
  }else note19(el,'後日取得分が学習期間と検証期間の両方に揃い、払戻結果を確認できると表示します。')
  note19(el,'後日の記録が締切前にも同じだったかは確認できません。下の締切前データのみの検証と区別してください。')
  ;[...el.querySelectorAll('details')].forEach((d,i)=>d.open=!!open[i])
+}
+
+function pairOpen(r){
+ return !r.closed&&!r.invalid&&r.exacta?.length===30&&(r.replay||Date.parse(r.closed_at.replace(' ','T')+'+09:00')>Date.now())
+}
+function pairStage(r){
+ if(r.replay)return '過去検証'
+ if(!fresh19(r))return '参考値・更新から15分超または時刻不明'
+ return r.boats.every(b=>Number.isFinite(b.ex))?'展示反映済み':'展示待ち・暫定'
+}
+function pairBadge(a,b){
+ const badge=node('span',undefined,'pair')
+ badge.append(num(a),node('span','→'),num(b))
+ return badge
+}
+function showPairs(){
+ const el=$('exacta'),r=selected
+ const key=[r?.date,r?.venue,r?.race,r?.replay].join('/')
+ const opened=el.dataset.key===key&&el.querySelector('[data-rest]')?.open
+ const expanded=el.dataset.day===$('date').value&&el.querySelector('[data-list]')?.open
+ el.dataset.key=key;el.dataset.day=$('date').value
+ el.replaceChildren();el.hidden=!r
+ if(!r)return
+ el.append(node('h2','2連単予想　'+names[r.venue-1]+' '+r.race+'R'))
+ if(pairOpen(r)){
+  const [first,second,p]=r.exacta[0]
+  const name=n=>r.boats.find(b=>b.n===n)?.name||n+'号艇'
+  note19(el,pairStage(r)+(r.replay?'':' ｜ '+r.closed_at.slice(11,16)+' 締切 ｜ データ '+jst(r.fetched_at||data.updated)))
+  const lead=node('div',undefined,'leader')
+  lead.append(pairBadge(first,second),node('strong',fmt(p)),node('small',name(first)+' → '+name(second)))
+  el.append(lead)
+  const header=node('div',undefined,'pairrow')
+  for(const t of ['位','1着→2着','推定確率','累計'])header.append(node('small',t))
+  el.append(header)
+  let total=0,root=el,hit=0
+  r.exacta.forEach(([a,b,prob],i)=>{
+   if(i===5){root=details19(el,'6〜30位を表示');root.dataset.rest='1';root.open=!!opened}
+   const correct=r.replay&&r.actual_order?.[0]===a&&r.actual_order?.[1]===b
+   if(correct)hit=i+1
+   const row=node('div',undefined,'pairrow'+(correct?' hit':''))
+   row.append(node('span',i+1),pairBadge(a,b),node('strong',fmt(prob)),node('span',fmt(total+=prob)))
+   root.append(row)
+  })
+  if(hit)note19(el,'実際の2連単 '+r.actual_order.slice(0,2).join('→')+' は予想'+hit+'位です。')
+  note19(el,'従来AIの3連単120通りを1・2着ごとに合算。累計はその順位までの推定確率です。3連単の信頼度判定は適用しません。')
+ }else note19(el,r.invalid?'無効レースです。':r.closed?'締切済みです。':'予想データがありません。')
+ if(r.replay)return
+ const list=details19(el,'全場の2連単ランキング　上位10レース')
+ list.dataset.list='1';list.open=!!expanded
+ const candidates=data.cards.filter(x=>x.date===r.date&&pairOpen(x)).sort((a,b)=>b.exacta[0][2]-a.exacta[0][2]).slice(0,10)
+ note19(list,r.date+' ｜ 締切前の本命1点の推定確率順。暫定・参考値を含みます。')
+ if(!candidates.length)note19(list,'締切前の候補はありません。')
+ for(const x of candidates){
+  const [a,b,p]=x.exacta[0]
+  const btn=node('button',names[x.venue-1]+' '+x.race+'R　'+x.closed_at.slice(11,16)+'締切　'+a+'→'+b+'　'+fmt(p)+'　'+pairStage(x),'candidate')
+  btn.onclick=()=>{$('venue').value=x.venue;races();$('race').value=x.race;renderRace();el.scrollIntoView({block:'start'})}
+  list.append(btn)
+ }
+}
+function pairTest(){
+ const el=$('exactaTest'),m=data.metrics?.exacta
+ const prev=el.querySelector('select')?.value
+ el.replaceChildren();el.append(node('h2','2連単　的中率・回収率'))
+ if(!m?.groups?.all){note19(el,'検証データの更新待ちです。');return}
+ note19(el,data.test_from+' 〜 '+data.to+' ｜ 検証期間より前のデータで学習')
+ const label=node('label','競艇場'),menu=node('select'),out=node('div')
+ menu.add(new Option('全国','all'))
+ names.forEach((name,i)=>{if(m.groups[i+1])menu.add(new Option(name,i+1))})
+ if(m.groups[prev])menu.value=prev
+ label.append(menu);el.append(label,out)
+ menu.onchange=()=>{
+  const g=m.groups[menu.value]
+  out.replaceChildren()
+  note19(out,'検証 '+g.n.toLocaleString()+'件 ／ 2連単払戻判明 '+g.paid.toLocaleString()+'件')
+  addTable(out,['上位','的中数','的中率','回収率'],m.sizes.map((n,i)=>[n+'点',g.hits[i],rate19(g.hits[i],g.n),rate19(g.returns[i],g.paid*n*100)]))
+  note19(out,'的中率は検証全件、回収率は2連単払戻判明分のみで各組100円換算。払戻不明は回収率から除外します。締切前の通信遅延は再現していません。')
+ }
+ menu.onchange()
 }
