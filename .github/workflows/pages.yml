@@ -1,4 +1,4 @@
-name: 競艇AI データ更新・公開 v21.5
+name: 競艇AI データ更新・公開 v21.6
 on:
   push:
     branches: [main]
@@ -52,7 +52,7 @@ jobs:
         run: |
           python - <<'PY'
           from pathlib import Path
-          checks={'site/index.html':'BOAT AI / V21.5','site/app.js':'v21.5 高速更新LightGBM','site/sw.js':'boat-ai-shell-v21','build.py':"'version':21"}
+          checks={'site/index.html':'BOAT AI / V21.6','site/app.js':'v21.6 高速更新LightGBM','site/sw.js':'boat-ai-shell-v21','build.py':"'version':21"}
           for name,marker in checks.items():
               if not Path(name).is_file() or marker not in Path(name).read_text(encoding='utf-8'):raise SystemExit(f'{name}: v21 marker missing')
           for name in ('backfill.py','tests/test_backfill.py','model_store.py','tests/test_v9.py','source.py','grade.py','stage.py','original.py','original_boatcast.php','manshu.py','tests/test_manshu.py','manshu_combo.py','tests/test_manshu_combo.py', 'insights.py','selection.py','tests/test_selection.py','tests/test_insights.py','frame_stats.py','tests/test_frame_stats.py'):
@@ -265,7 +265,7 @@ jobs:
           assert len(p['backfill']['venues'])==24 and 'retro' in p['metrics']
           assert len(p['collector']['live'])==24 and len(p['metrics']['original_history'])==24
           assert p['live_reports'][0]['state']!='error'
-          assert 'BOAT AI / V21.5' in Path('site/index.html').read_text(encoding='utf-8')
+          assert 'BOAT AI / V21.6' in Path('site/index.html').read_text(encoding='utf-8')
           print('OK v21 publication:',p['update_mode'],p['history_n'],len(p['cards']))
           PY
       - name: Save verified collection plan
