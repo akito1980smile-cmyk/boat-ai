@@ -1,6 +1,88 @@
 'use strict';
 const $=id=>document.getElementById(id), names='桐生 戸田 江戸川 平和島 多摩川 浜名湖 蒲郡 常滑 津 三国 びわこ 住之江 尼崎 鳴門 丸亀 児島 宮島 徳山 下関 若松 芦屋 福岡 唐津 大村'.split(' ');
 let data=null, all=false, manshuAll=false, selected=null;
+let raceTicket=0,detailsCache=new Map(),latestDay=null
+function clockNow(){return new Date().toLocaleTimeString('ja-JP',{timeZone:'Asia/Tokyo'})}
+async function getJSON(url,timeout=12000){
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout)
+ try{
+  const response=await fetch(url,{cache:'no-store',signal:controller.signal,referrerPolicy:'no-referrer'})
+  if(!response.ok)throw Error('HTTP '+response.status)
+  return await response.json()
+ }finally{clearTimeout(timer)}
+}
+async function renderRace(){
+ const item=chosen(),ticket=++raceTicket
+ $('quickPreview').hidden=true
+ if(!item){$('raceDetail').hidden=true;paintRace(null);return}
+ const id=item.detailKey,version=data.updated,cacheKey=version+'/'+id
+ selected=null
+ $('actual').replaceChildren()
+ $('raceDetail').hidden=true
+ $('selection').textContent=names[item.venue-1]+' '+item.race+'R を読み込み中…'
+ try{
+  let row=detailsCache.get(cacheKey)
+  if(!row){
+   const result=await getJSON('./races/'+id+'.json?v='+encodeURIComponent(version))
+   row=result.race
+   if(result.updated!==version||row.date!==item.date||row.venue!==item.venue||row.race!==item.race||!!row.replay!==!!item.replay)throw Error('公開データが切り替わりました')
+   if(detailsCache.size>=40)detailsCache.delete(detailsCache.keys().next().value)
+   detailsCache.set(cacheKey,row)
+  }
+  if(ticket!==raceTicket)return
+  paintRace(row)
+  $('raceDetail').hidden=false
+  checkPreview(selected)
+ }catch(e){
+  if(ticket!==raceTicket)return
+  selected=null
+  $('selection').textContent='レース詳細を取得できません。'+e.message
+  const retry=node('button','再取得する','secondary')
+  retry.onclick=()=>load(true)
+  $('selection').append(retry)
+ }
+}
+async function checkPreview(r){
+ const box=$('quickPreview'),ticket=raceTicket
+ if(!r||r.replay||r.closed||r.invalid||fresh19(r))return
+ const end=Date.parse(r.closed_at.replace(' ','T')+'+09:00')
+ if(!Number.isFinite(end)||end<=Date.now()||end-Date.now()>35*60000)return
+ box.hidden=false
+ box.textContent='直前の展示・気象情報を確認中…'
+ try{
+  const day=r.date.replaceAll('-','')
+  if(!latestDay||latestDay.day!==day||Date.now()-latestDay.at>60000){
+   latestDay={day,at:Date.now(),request:getJSON('https://boatraceopenapi.github.io/api/v1/'+day.slice(0,4)+'/'+day+'.json',8000)}
+  }
+  const source=latestDay,raw=await source.request
+  if(ticket!==raceTicket||selected!==r)return
+  if(Date.now()>=end){box.hidden=true;return}
+  const lookup=(map,n)=>map?.[n]??map?.[String(n).padStart(2,'0')]
+  const race=lookup(lookup(raw.programs?.stadiums,r.venue)?.races,r.race)
+  if(!race||race.date!==r.date||race.stadium_number!==r.venue||race.race_number!==r.race||
+    !r.boats.every(b=>lookup(race.racers,b.n)?.number===b.id))throw Error('照合不可')
+  if(race.closed_at!==r.closed_at||race.result?.refunds?.length||Object.values(race.result?.racers||{}).some(x=>x?.place_number>0)){
+   box.textContent='締切・出走情報に変更の可能性があります。公式情報をご確認ください。'
+   return
+  }
+  const p=race.preview||{},val=(v,u)=>Number.isFinite(v)?v+u:'—'
+  box.replaceChildren(node('h3','直前情報の照会　'+new Date(source.at).toLocaleTimeString('ja-JP',{timeZone:'Asia/Tokyo'})))
+  note19(box,'Boatrace Open APIの掲載情報。照会時刻は観測時刻と異なります。下のAI予想には未反映です。')
+  const d=p.wind_direction_number
+  const wind=p.wind_speed===0||d===17?'無風':!Number.isInteger(d)||d<1||d>16?'—':d>=3&&d<=7?'追い風':d>=11&&d<=15?'向かい風':'横風寄り'
+  note19(box,[wind,val(p.wind_speed,'m/s'),val(p.air_temperature,'℃'),val(p.wave_height,'cm')].join(' ／ '))
+  if(!r.boats.some(b=>Number.isFinite(lookup(p.racers,b.n)?.exhibition_time)))note19(box,'展示タイムは未掲載です。')
+  else addTable(box,['艇','展示秒','展示ST','進入'],r.boats.map(b=>{
+   const x=lookup(p.racers,b.n)||{}
+   return [b.n,seconds(x.exhibition_time),stText(x.start_timing),x.course_number??'—']
+  }))
+ }catch(e){
+  if(ticket!==raceTicket)return
+  latestDay=null
+  box.textContent='直前情報を確認できません。下の予想は公開時点の参考値です。'
+ }
+}
+
 const activeCards=()=> $('mode').value==='replay'?(data.replay||[]):data.cards;
 const fmt=x=>Number.isFinite(x)?(x*100).toFixed(1)+'%':'—';
 function node(tag,txt,cls){const n=document.createElement(tag);if(txt!==undefined)n.textContent=txt;if(cls)n.className=cls;return n}
@@ -9,8 +91,9 @@ function unique(arr){return [...new Set(arr)]}
 function num(n){return node('span',String(n),'number n'+n)}
 function dates(){options('date',unique(activeCards().map(r=>r.date)).sort(),v=>v);venues()}
 function venues(){options('venue',unique(activeCards().filter(r=>r.date===$('date').value).map(r=>r.venue)).sort((a,b)=>a-b),v=>names[v-1]);races()}
-function races(){const firstLoad=!$('race').value;options('race',unique(activeCards().filter(r=>r.date===$('date').value&&r.venue===Number($('venue').value)).map(r=>r.race)).sort((a,b)=>a-b),v=>v+'R');if(firstLoad&&$('mode').value==='live'){const next=activeCards().find(r=>r.date===$('date').value&&r.venue===Number($('venue').value)&&!r.closed);if(next)$('race').value=next.race}renderRace()}
-function renderRace(){selected=activeCards().find(r=>r.date===$('date').value&&r.venue===Number($('venue').value)&&r.race===Number($('race').value));all=false;manshuAll=false;if(selected&&!selected.replay&&selected.closed_at&&Date.now()>=Date.parse(selected.closed_at.replace(' ','T')+'+09:00'))selected={...selected,closed:true,prob:null,triples:null,methods:null};weatherRace();showPairs();showRetro();showCollection();renderScreen();renderInsights();$('boats').replaceChildren();$('selection').textContent=selected?`${selected.replay?'過去検証・再現：':''}${names[selected.venue-1]} ${selected.race}R ${selected.name||''} ／ ${gradeName(selected.grade)} ／ ${selected.stage||"不明"}`:'公開済みの番組表がありません。過去レース再現に切り替えてください。';if(!selected){$('boats').append(node('p','出走表の取得後に表示します。','muted'))}else{selected.boats.forEach((b,i)=>{const p=selected.prob?.[i],line=node('div',undefined,'boat'),body=node('div');body.append(node('strong',b.name||'登録番号 '+b.id),node('div','登録番号 '+b.id,'muted'));if(Number.isFinite(p)){const t=node('div',undefined,'track'),f=node('div',undefined,'fill');f.style.width=(p*100)+'%';t.append(f);body.append(t)}line.append(num(b.n),body,node('div',fmt(p),'value'));$('boats').append(line)})}renderCombos();renderUpset();renderPreview();renderStats();renderActual();renderRankProb();renderScenario();renderManshu()}
+function races(jump){const firstLoad=!$('race').value;options('race',unique(activeCards().filter(r=>r.date===$('date').value&&r.venue===Number($('venue').value)).map(r=>r.race)).sort((a,b)=>a-b),v=>v+'R');if(firstLoad&&$('mode').value==='live'){const next=activeCards().find(r=>r.date===$('date').value&&r.venue===Number($('venue').value)&&!r.closed&&Date.parse(r.closed_at.replace(' ','T')+'+09:00')>Date.now());if(next)$('race').value=next.race}if(Number.isInteger(jump))$('race').value=jump;return renderRace()}
+function chosen(){return activeCards().find(r=>r.date===$('date').value&&r.venue===Number($('venue').value)&&r.race===Number($('race').value))}
+function paintRace(row){selected=row;all=false;manshuAll=false;if(selected&&!selected.replay&&selected.closed_at&&Date.now()>=Date.parse(selected.closed_at.replace(' ','T')+'+09:00'))selected={...selected,closed:true,prob:null,triples:null,methods:null};weatherRace();showPairs();showRetro();showCollection();renderScreen();renderInsights();$('boats').replaceChildren();$('selection').textContent=selected?`${selected.replay?'過去検証・再現：':''}${names[selected.venue-1]} ${selected.race}R ${selected.name||''} ／ ${gradeName(selected.grade)} ／ ${selected.stage||"不明"}`:'公開済みの番組表がありません。過去レース再現に切り替えてください。';if(!selected){$('boats').append(node('p','出走表の取得後に表示します。','muted'))}else{selected.boats.forEach((b,i)=>{const p=selected.prob?.[i],line=node('div',undefined,'boat'),body=node('div');body.append(node('strong',b.name||'登録番号 '+b.id),node('div','登録番号 '+b.id,'muted'));if(Number.isFinite(p)){const t=node('div',undefined,'track'),f=node('div',undefined,'fill');f.style.width=(p*100)+'%';t.append(f);body.append(t)}line.append(num(b.n),body,node('div',fmt(p),'value'));$('boats').append(line)})}renderCombos();renderUpset();renderPreview();renderStats();renderActual();renderRankProb();renderScenario();renderManshu()}
 function renderCombos(){$('combos').replaceChildren();const c=selected?.triples||[];$('toggle').classList.toggle('hide',!c.length);$('toggle').textContent=all?'上位10通りだけ表示':'全120通りを表示';if(!c.length){$('combos').append(node('p',selected?.closed?'締切済みです。':'学習済みデータが不足しているため確率を表示できません。','muted'));return}for(const x of c.slice(0,all?120:10)){const line=node('div',undefined,'combo'),l=node('div');x.order.forEach(n=>l.append(num(n)));line.append(l,node('strong',fmt(x.p)));$('combos').append(line)}}
 const group1=o=>o[1]===1?0:o[2]===1?1:2;
 const rankLabels=['1号艇が2着','1号艇が3着','1号艇が4着以下'];
@@ -35,8 +118,25 @@ const t=node('table'),h=node('tr');['艇','展示秒','一周','半周','回り�
 function previewMetrics(){const r=$('previewmetrics');r.replaceChildren();const m=data.metrics?.preview;if(!m){r.append(node('p','未検証','muted'));return}const t=node('table');for(const row of [['直前情報が揃う検証件数',m.n],['1着的中率（直前あり）',fmt(m.winner_with)],['1着的中率（直前なし）',fmt(m.winner_without)],['対数損失（直前あり）',Number.isFinite(m.with)?m.with.toFixed(3):'—'],['対数損失（直前なし）',Number.isFinite(m.without)?m.without.toFixed(3):'—'],['決まり手検証件数',m.tech_n],['実際の勝者を条件とした決まり手的中率',fmt(m.tech_acc)]]){const tr=node('tr');row.forEach(x=>tr.append(node('td',String(x))));t.append(tr)}r.append(t)}
 function upsetMetrics(m){const root=$('upsetmetrics');root.replaceChildren();if(!m){root.append(node('p','v8の学習・検証後に表示します。','muted'));return}const g=node('div',undefined,'kpis');for(const [k,v] of [['1号艇敗戦レース数',String(m.n)],['実際の敗戦率',fmt(m.observed)],['平均予測敗戦率',fmt(m.predicted_mean)],['敗戦確率 Brier',Number.isFinite(m.brier)?m.brier.toFixed(3):'—'],['代替勝者の的中率',fmt(m.winner)],['1号艇着順区分の的中率',fmt(m.one_rank)]]){const c=node('div',undefined,'kpi');c.append(node('small',k),node('b',v));g.append(c)}root.append(g)}
 function metrics(){const m=data.metrics;upsetMetrics(m?.upset);$('metrics').replaceChildren();$('venues').replaceChildren();if(!m){$('metrics').append(node('p','学習・検証に必要な実データがまだありません。','muted'));$('split').textContent='未計測';return}const grid=node('div',undefined,'kpis');for(const [k,v] of [['検証レース数',m.n.toLocaleString()],['1着的中率',fmt(m.winner)],['1号艇固定の1着的中率',fmt(m.baseline)],['3連単1点的中率',fmt(m.triple)],['3連単3点的中率',fmt(m.top3)],['3連単1点回収率',fmt(m.roi)],['払戻確認レース',String(m.roi_n)],['1着対数損失',m.logloss.toFixed(3)]]){const c=node('div',undefined,'kpi');c.append(node('small',k),node('b',v));grid.append(c)}$('metrics').append(grid);$('split').textContent=`学習期間：${data.from} 〜 ${data.test_from}の前日（${data.train_n.toLocaleString()}レース）。検証期間：${data.test_from} 〜 ${data.to}。検証時は未来の結果を学習に使用せず、公開予測用には取得済み全期間を再学習。回収率は払戻確認済みレースの最上位1点に各100円を仮定した過去検証です。`;const t=node('table'),head=node('tr');['場','件数','1着','3連単1点'].forEach(s=>head.append(node('th',s)));t.append(head);for(const v of m.by_venue){const tr=node('tr');[names[v.venue-1],v.n,fmt(v.winner),fmt(v.triple)].forEach(s=>tr.append(node('td',String(s))));t.append(tr)}$('venues').append(t)}
-async function load(){ $('reload').disabled=true;try{const r=await fetch('./data.json?ts='+Date.now(),{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);data=await r.json();if(data.status==='ready'&&data.version!==21)throw Error('旧版データ：再公開が必要です');if(!Array.isArray(data.cards))throw Error('データ形式が不正です');$('status').textContent=data.status==='ready'?`学習済み ${data.version===21?"v21.4 高速更新LightGBM・2連単・3連単予想":data.version===8?"v8 展開連動LightGBM":data.version===7?"v7 条件付きLightGBM":data.version===6?"v6 着順別LightGBM":data.version===5?"v5 LightGBM":"旧モデル"} • ${data.history_n.toLocaleString()}レース / 展示・風完備 ${data.preview_n||0} / 決まり手 ${data.tech_n||0} / 番組表 ${data.cards.length}レース`:data.status==='uninitialized'?'初回データ更新前です。GitHub Actionsでデータ更新を実行してください。':'学習データ不足：実際の予想確率はまだ表示できません。';$('coverage').textContent=data.updated?`更新：${data.updated.slice(0,19).replace('T',' ')} JST　対象：${data.from||'—'} 〜 ${data.to||'—'}　取得なしの日：${data.missing.length}/${data.requested_days}`:'架空データや架空の的中率は表示しません。';if(!data.cards.some(r=>!r.closed&&Date.parse(r.closed_at.replace(' ','T')+'+09:00')>Date.now())&&data.replay?.length){$('mode').value='replay'}dates();metrics();previewMetrics();extraMetrics();modelMetrics();scenarioMetrics();gradeMetrics();stageMetrics();originalMetrics();manshuMetrics();manshuComboMetrics();venueFrameMetrics();pairTest();weatherTest();freshness()}catch(e){$('status').textContent='読み込み失敗：'+e.message+'。公開URLまたはデータ更新を確認してください。';if(!data){for(const id of ['date','venue','race'])options(id,[],String)}}finally{$('reload').disabled=false}}
-$('mode').onchange=dates;$('date').onchange=venues;$('venue').onchange=races;$('race').onchange=renderRace;$('reload').onclick=load;$('toggle').onclick=()=>{all=!all;renderCombos()};for(const [id,other,panel,hide] of [['predtab','testtab','pred','test'],['testtab','predtab','test','pred']])$(id).onclick=()=>{$(id).setAttribute('aria-pressed','true');$(other).setAttribute('aria-pressed','false');$(panel).classList.remove('hide');$(hide).classList.add('hide')};load();if('serviceWorker'in navigator&&location.protocol==='https:')navigator.serviceWorker.register('./sw.js').catch(()=>{});
+async function load(manual=false){
+ if($('reload').disabled)return
+ $('reload').disabled=true
+ try{
+  if(data && !manual){
+   const marker=await getJSON('./version.json?ts='+Date.now())
+   if(marker.updated===data.updated){
+    $('updateCheck').textContent='更新確認 '+clockNow()+' ｜ 公開データに変更なし'
+    if(!selected&&chosen())renderRace()
+    else if(selected)checkPreview(selected)
+    return
+   }
+  }
+  const next=await getJSON('./live.json?ts='+Date.now())
+  if(!Array.isArray(next.cards)||!next.updated||!next.metrics)throw Error('配信データの形式が不正です')
+  data=next
+  $('updateCheck').textContent='更新確認 '+clockNow()
+  if(data.status==='ready'&&data.version!==21)throw Error('旧版データ：再公開が必要です');if(!Array.isArray(data.cards))throw Error('データ形式が不正です');$('status').textContent=data.status==='ready'?`学習済み ${data.version===21?"v21.5 高速更新LightGBM・2連単・3連単予想":data.version===8?"v8 展開連動LightGBM":data.version===7?"v7 条件付きLightGBM":data.version===6?"v6 着順別LightGBM":data.version===5?"v5 LightGBM":"旧モデル"} • ${data.history_n.toLocaleString()}レース / 展示・風完備 ${data.preview_n||0} / 決まり手 ${data.tech_n||0} / 番組表 ${data.cards.length}レース`:data.status==='uninitialized'?'初回データ更新前です。GitHub Actionsでデータ更新を実行してください。':'学習データ不足：実際の予想確率はまだ表示できません。';$('coverage').textContent=data.updated?`更新：${data.updated.slice(0,19).replace('T',' ')} JST　対象：${data.from||'—'} 〜 ${data.to||'—'}　取得なしの日：${data.missing.length}/${data.requested_days}`:'架空データや架空の的中率は表示しません。';if(!data.cards.some(r=>!r.closed&&Date.parse(r.closed_at.replace(' ','T')+'+09:00')>Date.now())&&data.replay?.length){$('mode').value='replay'}dates();metrics();previewMetrics();extraMetrics();modelMetrics();scenarioMetrics();gradeMetrics();stageMetrics();originalMetrics();manshuMetrics();manshuComboMetrics();venueFrameMetrics();pairTest();weatherTest();freshness()}catch(e){if(data){$('updateCheck').textContent='更新失敗。前回のデータを表示しています。';console.warn(e);return}$('status').textContent='読み込み失敗：'+e.message+'。公開URLまたはデータ更新を確認してください。';if(!data){for(const id of ['date','venue','race'])options(id,[],String)}}finally{$('reload').disabled=false}}
+$('mode').onchange=dates;$('date').onchange=venues;$('venue').onchange=races;$('race').onchange=renderRace;$('reload').onclick=()=>load(true);$('toggle').onclick=()=>{all=!all;renderCombos()};for(const [id,other,panel,hide] of [['predtab','testtab','pred','test'],['testtab','predtab','test','pred']])$(id).onclick=()=>{$(id).setAttribute('aria-pressed','true');$(other).setAttribute('aria-pressed','false');$(panel).classList.remove('hide');$(hide).classList.add('hide')};load();if('serviceWorker'in navigator&&location.protocol==='https:')navigator.serviceWorker.register('./sw.js').catch(()=>{});
 
 setInterval(()=>{if(selected?.closed_at&&!selected.replay&&!selected.closed&&Date.now()>=Date.parse(selected.closed_at.replace(" ","T")+"+09:00"))renderRace()},15000);
 
@@ -240,7 +340,7 @@ function list19(){
  if(!picks.length)note19(list,'現在、全艇の展示が揃った信頼度S・Aの候補はありません。')
  picks.forEach(r=>{
   const b=node('button',r.screen.grade+'　'+names[r.venue-1]+' '+r.race+'R　'+r.closed_at.slice(11,16)+' 締切　上位5組 '+fmt(r.screen.mass),'candidate')
-  b.onclick=()=>{$('venue').value=r.venue;races();$('race').value=r.race;renderRace();$('decision').scrollIntoView({block:'start'})}
+  b.onclick=async()=>{$('venue').value=r.venue;await races(r.race);$('decision').scrollIntoView({block:'start'})}
   list.append(b)
  })
 }
@@ -276,7 +376,7 @@ function renderScreen(){
  }else note19(pred,'上位10組のデータが不足しています。')
  if(!r.replay&&(!fresh||s.top?.length!==10)){
   const reload=node('button','公開データを再読み込み','secondary')
-  reload.onclick=()=>{if(!$('reload').disabled)load()}
+  reload.onclick=()=>{if(!$('reload').disabled)load(true)}
   pred.append(reload)
   note19(pred,'公開元の更新前は、再読み込み後も同じ取得時刻が表示されます。')
  }
@@ -475,12 +575,12 @@ function showRetro(){
 }
 
 function pairOpen(r){
- return !r.closed&&!r.invalid&&r.exacta?.length===30&&(r.replay||Date.parse(r.closed_at.replace(' ','T')+'+09:00')>Date.now())
+ return !r.closed&&!r.invalid&&(r.bestPair||r.exacta?.length===30)&&(r.replay||Date.parse(r.closed_at.replace(' ','T')+'+09:00')>Date.now())
 }
 function pairStage(r){
  if(r.replay)return '過去検証'
  if(!fresh19(r))return '参考値・更新から15分超または時刻不明'
- return r.boats.every(b=>Number.isFinite(b.ex))?'展示反映済み':'展示待ち・暫定'
+ return (r.detailKey?r.screen?.ready:r.boats.every(b=>Number.isFinite(b.ex)))?'展示反映済み':'展示待ち・暫定'
 }
 function pairBadge(a,b){
  const badge=node('span',undefined,'pair')
@@ -521,13 +621,13 @@ function showPairs(){
  if(r.replay)return
  const list=details19(el,'全場の2連単ランキング　上位10レース')
  list.dataset.list='1';list.open=!!expanded
- const candidates=data.cards.filter(x=>x.date===r.date&&pairOpen(x)).sort((a,b)=>b.exacta[0][2]-a.exacta[0][2]).slice(0,10)
+ const candidates=data.cards.filter(x=>x.date===r.date&&pairOpen(x)).sort((a,b)=>b.bestPair[2]-a.bestPair[2]).slice(0,10)
  note19(list,r.date+' ｜ 締切前の本命1点の推定確率順。暫定・参考値を含みます。')
  if(!candidates.length)note19(list,'締切前の候補はありません。')
  for(const x of candidates){
-  const [a,b,p]=x.exacta[0]
+  const [a,b,p]=x.bestPair
   const btn=node('button',names[x.venue-1]+' '+x.race+'R　'+x.closed_at.slice(11,16)+'締切　'+a+'→'+b+'　'+fmt(p)+'　'+pairStage(x),'candidate')
-  btn.onclick=()=>{$('venue').value=x.venue;races();$('race').value=x.race;renderRace();el.scrollIntoView({block:'start'})}
+  btn.onclick=async()=>{$('venue').value=x.venue;await races(x.race);el.scrollIntoView({block:'start'})}
   list.append(btn)
  }
 }

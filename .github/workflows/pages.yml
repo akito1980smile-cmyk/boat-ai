@@ -1,6 +1,10 @@
-name: 競艇AI データ更新・公開 v21.4
+name: 競艇AI データ更新・公開 v21.5
 on:
   push:
+    branches: [main]
+  workflow_run:
+    workflows: ['競艇AI 展示収集 v21.2']
+    types: [completed]
     branches: [main]
   workflow_dispatch:
     inputs:
@@ -26,11 +30,11 @@ permissions:
   pages: write
   id-token: write
 concurrency:
-  group: ${{ (github.event.schedule == '7,37 * * * *' || inputs.history_only) && 'boat-history' || 'boat-pages' }}
+  group: ${{ inputs.history_only && 'boat-history-manual' || (github.event_name == 'workflow_run' && github.event.workflow_run.event != 'schedule') && github.run_id || 'boat-pages' }}
   cancel-in-progress: false
 jobs:
   build:
-    if: github.event.schedule != '7,37 * * * *' && !inputs.history_only
+    if: "!inputs.history_only && (github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'schedule' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository))"
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
@@ -48,7 +52,7 @@ jobs:
         run: |
           python - <<'PY'
           from pathlib import Path
-          checks={'site/index.html':'BOAT AI / V21.4','site/app.js':'v21.4 高速更新LightGBM','site/sw.js':'boat-ai-shell-v21','build.py':"'version':21"}
+          checks={'site/index.html':'BOAT AI / V21.5','site/app.js':'v21.5 高速更新LightGBM','site/sw.js':'boat-ai-shell-v21','build.py':"'version':21"}
           for name,marker in checks.items():
               if not Path(name).is_file() or marker not in Path(name).read_text(encoding='utf-8'):raise SystemExit(f'{name}: v21 marker missing')
           for name in ('backfill.py','tests/test_backfill.py','model_store.py','tests/test_v9.py','source.py','grade.py','stage.py','original.py','original_boatcast.php','manshu.py','tests/test_manshu.py','manshu_combo.py','tests/test_manshu_combo.py', 'insights.py','selection.py','tests/test_selection.py','tests/test_insights.py','frame_stats.py','tests/test_frame_stats.py'):
@@ -261,7 +265,7 @@ jobs:
           assert len(p['backfill']['venues'])==24 and 'retro' in p['metrics']
           assert len(p['collector']['live'])==24 and len(p['metrics']['original_history'])==24
           assert p['live_reports'][0]['state']!='error'
-          assert 'BOAT AI / V21.4' in Path('site/index.html').read_text(encoding='utf-8')
+          assert 'BOAT AI / V21.5' in Path('site/index.html').read_text(encoding='utf-8')
           print('OK v21 publication:',p['update_mode'],p['history_n'],len(p['cards']))
           PY
       - name: Save verified collection plan
@@ -282,6 +286,10 @@ jobs:
         with:
           path: cache
           key: boat-data-v21-${{ steps.date.outputs.day }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Prepare lightweight race index
+        run: |
+          python -m unittest discover -s tests -p 'test_split_site.py'
+          python scripts/split_site.py
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
@@ -298,6 +306,7 @@ jobs:
         uses: actions/deploy-pages@v4
 
   history:
+    concurrency: boat-history-writer
     if: (github.event.schedule == '7,37 * * * *' || inputs.history_only) && vars.HISTORY_ENABLED != 'false' && vars.ORIGINAL_BOATCAST != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 20
